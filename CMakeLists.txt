@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(parley
-    VERSION 0.1.0
+    VERSION 0.1.1
     DESCRIPTION "Session types for C++: protocols as types, checked at compile time"
     LANGUAGES CXX)
 
@@ -79,6 +79,7 @@ if(PARLEY_BUILD_TESTS)
                 -DEXPECT=${expect}
                 -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
                 -DCXX_STANDARD=${CMAKE_CXX_STANDARD}
+                "-DEXTRA_INCLUDES=${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES}"
                 -DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_fail/run_compile_fail.cmake)
     endfunction()

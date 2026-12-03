@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+- Fix the compile-fail test harness under MSVC: a bare
+  `cl.exe` invocation does not know where the standard
+  library headers live, so the harness now passes the
+  compiler's implicit include directories (and `/EHsc`)
+  explicitly. No library API or behavior change; the
+  v0.1.0 library itself built and passed on MSVC, only
+  its compile-fail tests could not run there.
+
 ## 0.1.0
 
 First release: binary (two-party) session types for C++17.
