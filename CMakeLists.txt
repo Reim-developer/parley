@@ -79,7 +79,8 @@ if(PARLEY_BUILD_TESTS)
                 -DEXPECT=${expect}
                 -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
                 -DCXX_STANDARD=${CMAKE_CXX_STANDARD}
-                "-DEXTRA_INCLUDES=${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES}"
+                "-DGENERATOR=${CMAKE_GENERATOR}"
+                "-DGENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
                 -DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_fail/run_compile_fail.cmake)
     endfunction()

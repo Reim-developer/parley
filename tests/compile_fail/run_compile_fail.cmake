@@ -1,56 +1,82 @@
 # Compile-fail test driver.
 #
-# Compiles SOURCE with the project compiler and standard.
-# The test passes iff compilation fails AND the diagnostic
+# Builds SOURCE as a one-file CMake project with the
+# project generator, compiler, and C++ standard. The
+# test passes iff the build fails AND the diagnostic
 # output contains the EXPECT substring. A source that
 # compiles, or fails with an unrelated diagnostic, fails
 # the test.
 #
+# A scratch project (rather than a bare compiler call)
+# is deliberate: multi-config generators such as Visual
+# Studio supply include paths, flags, and runtime
+# selection per project, so a direct cl.exe invocation
+# cannot even find <cstdint>. Building through CMake
+# keeps the harness honest on every generator.
+#
 # Inputs (cmake -D):
 #   SOURCE        file to compile
 #   EXPECT        substring required in the diagnostic
-#   CXX_COMPILER  compiler executable
+#   CXX_COMPILER  compiler executable (ignored by
+#                 Visual Studio generators)
 #   CXX_STANDARD  17, 20, or 23 (empty means 17)
 #   INCLUDE_DIR   parley include directory
-#   EXTRA_INCLUDES  semicolon-separated implicit include
-#                   directories of the project compiler.
-#                   A bare cl.exe invocation does not know
-#                   where the standard library headers
-#                   live (the Visual Studio generator
-#                   supplies them per project), so the
-#                   MSVC path needs them spelled out.
+#   GENERATOR     CMake generator of the outer build
+#   GENERATOR_PLATFORM  generator platform, may be empty
 
 if(NOT CXX_STANDARD)
     set(CXX_STANDARD 17)
 endif()
 
-set(OUT_OBJ "${CMAKE_CURRENT_BINARY_DIR}/compile_fail_probe.o")
+get_filename_component(SOURCE_STEM "${SOURCE}" NAME_WE)
+set(WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/parley_cf_${SOURCE_STEM}")
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}/src")
 
-if(CXX_COMPILER MATCHES "cl\\.exe$" OR CXX_COMPILER MATCHES "cl$")
-    set(CMD "${CXX_COMPILER}" "/std:c++${CXX_STANDARD}" /EHsc /nologo
-        "/I${INCLUDE_DIR}")
-    foreach(DIR IN LISTS EXTRA_INCLUDES)
-        list(APPEND CMD "/I${DIR}")
-    endforeach()
-    list(APPEND CMD /c "${SOURCE}" "/Fo${OUT_OBJ}")
-else()
-    set(CMD "${CXX_COMPILER}" "-std=c++${CXX_STANDARD}" "-I${INCLUDE_DIR}"
-        -c "${SOURCE}" -o "${OUT_OBJ}")
+file(WRITE "${WORK_DIR}/src/CMakeLists.txt" "
+cmake_minimum_required(VERSION 3.16)
+project(parley_compile_fail_probe CXX)
+add_library(probe OBJECT \"${SOURCE}\")
+target_include_directories(probe PRIVATE \"${INCLUDE_DIR}\")
+target_compile_features(probe PRIVATE cxx_std_${CXX_STANDARD})
+")
+
+set(CONFIGURE_CMD "${CMAKE_COMMAND}"
+    -S "${WORK_DIR}/src" -B "${WORK_DIR}/build")
+if(GENERATOR)
+    list(APPEND CONFIGURE_CMD -G "${GENERATOR}")
+endif()
+if(GENERATOR_PLATFORM)
+    list(APPEND CONFIGURE_CMD -A "${GENERATOR_PLATFORM}")
+endif()
+if(CXX_COMPILER AND NOT GENERATOR MATCHES "Visual Studio")
+    list(APPEND CONFIGURE_CMD "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}")
 endif()
 
 execute_process(
-    COMMAND ${CMD}
-    RESULT_VARIABLE RESULT
-    OUTPUT_VARIABLE STDOUT
-    ERROR_VARIABLE STDERR)
+    COMMAND ${CONFIGURE_CMD}
+    RESULT_VARIABLE CONFIGURE_RESULT
+    OUTPUT_VARIABLE CONFIGURE_STDOUT
+    ERROR_VARIABLE CONFIGURE_STDERR)
+if(NOT CONFIGURE_RESULT EQUAL 0)
+    message(FATAL_ERROR
+        "compile-fail harness could not configure its probe "
+        "project for ${SOURCE}:\n${CONFIGURE_STDOUT}\n${CONFIGURE_STDERR}")
+endif()
 
-if(RESULT EQUAL 0)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build "${WORK_DIR}/build"
+    RESULT_VARIABLE BUILD_RESULT
+    OUTPUT_VARIABLE BUILD_STDOUT
+    ERROR_VARIABLE BUILD_STDERR)
+
+if(BUILD_RESULT EQUAL 0)
     message(FATAL_ERROR
         "compile-fail test failed: ${SOURCE} compiled successfully, "
         "but it must not compile")
 endif()
 
-set(ALL_OUTPUT "${STDOUT}\n${STDERR}")
+set(ALL_OUTPUT "${BUILD_STDOUT}\n${BUILD_STDERR}")
 string(FIND "${ALL_OUTPUT}" "${EXPECT}" FOUND_AT)
 if(FOUND_AT EQUAL -1)
     message(FATAL_ERROR
