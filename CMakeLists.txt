@@ -1,0 +1,148 @@
+cmake_minimum_required(VERSION 3.16)
+
+project(parley
+    VERSION 0.1.0
+    DESCRIPTION "Session types for C++: protocols as types, checked at compile time"
+    LANGUAGES CXX)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(PARLEY_TOP_LEVEL ON)
+else()
+    set(PARLEY_TOP_LEVEL OFF)
+endif()
+
+option(PARLEY_BUILD_TESTS "Build parley tests" ${PARLEY_TOP_LEVEL})
+option(PARLEY_BUILD_EXAMPLES "Build parley examples" ${PARLEY_TOP_LEVEL})
+option(PARLEY_INSTALL "Install parley" ${PARLEY_TOP_LEVEL})
+
+add_library(parley INTERFACE)
+add_library(parley::parley ALIAS parley)
+target_include_directories(parley INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_compile_features(parley INTERFACE cxx_std_17)
+
+if(PARLEY_BUILD_TESTS)
+    include(FetchContent)
+    FetchContent_Declare(
+        googletest
+        URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+
+    enable_testing()
+    find_package(Threads REQUIRED)
+
+    add_executable(parley_tests
+        tests/test_protocol.cxx
+        tests/test_endpoint.cxx
+        tests/test_codec.cxx
+        tests/test_errors.cxx
+    )
+    target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
+        Threads::Threads)
+    if(MSVC)
+        target_compile_options(parley_tests PRIVATE /W4 /WX)
+    else()
+        target_compile_options(parley_tests PRIVATE -Wall -Wextra -Werror)
+    endif()
+    include(GoogleTest)
+    gtest_discover_tests(parley_tests)
+
+    # Regression tests: one file per bug, named
+    # NNN_Description.cxx (see tests/regressions/README.md).
+    file(GLOB PARLEY_REGRESSION_FILES LIST_DIRECTORIES false
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/regressions/*.cxx")
+    if(PARLEY_REGRESSION_FILES)
+        add_executable(parley_regressions ${PARLEY_REGRESSION_FILES})
+        target_link_libraries(parley_regressions PRIVATE parley
+            GTest::gtest_main Threads::Threads)
+        if(MSVC)
+            target_compile_options(parley_regressions PRIVATE /W4 /WX)
+        else()
+            target_compile_options(parley_regressions PRIVATE
+                -Wall -Wextra -Werror)
+        endif()
+        gtest_discover_tests(parley_regressions)
+    endif()
+
+    # Compile-fail tests: each source must fail to compile,
+    # and the diagnostic must contain the expected substring.
+    # The harness compiles the source with the project
+    # compiler at the project's C++ standard.
+    function(parley_compile_fail_test name source expect)
+        add_test(NAME compile_fail_${name}
+            COMMAND ${CMAKE_COMMAND}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_fail/${source}
+                -DEXPECT=${expect}
+                -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+                -DCXX_STANDARD=${CMAKE_CXX_STANDARD}
+                -DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_fail/run_compile_fail.cmake)
+    endfunction()
+
+    parley_compile_fail_test(send_before_recv
+        send_before_recv.cxx "parley: protocol expects recv here, not send")
+    parley_compile_fail_test(recv_before_send
+        recv_before_send.cxx "parley: protocol expects send here, not recv")
+    parley_compile_fail_test(wrong_message_type
+        wrong_message_type.cxx "parley: wrong message type for send")
+    parley_compile_fail_test(select_unknown_label
+        select_unknown_label.cxx "parley: select label is not a branch")
+    parley_compile_fail_test(offer_missing_branch
+        offer_missing_branch.cxx "parley: offer handler missing")
+    parley_compile_fail_test(use_after_end
+        use_after_end.cxx "parley: protocol has ended")
+    parley_compile_fail_test(dual_mismatch
+        dual_mismatch.cxx "parley: endpoints are not duals")
+    parley_compile_fail_test(unguarded_recursion
+        unguarded_recursion.cxx "parley: unguarded recursion")
+endif()
+
+if(PARLEY_BUILD_EXAMPLES)
+    find_package(Threads REQUIRED)
+    foreach(PARLEY_EXAMPLE auth_query ping_pong file_transfer order_protocol)
+        add_executable(parley_example_${PARLEY_EXAMPLE}
+            examples/${PARLEY_EXAMPLE}.cxx)
+        target_link_libraries(parley_example_${PARLEY_EXAMPLE}
+            PRIVATE parley Threads::Threads)
+        if(MSVC)
+            target_compile_options(parley_example_${PARLEY_EXAMPLE}
+                PRIVATE /W4 /WX)
+        else()
+            target_compile_options(parley_example_${PARLEY_EXAMPLE}
+                PRIVATE -Wall -Wextra -Werror)
+        endif()
+        if(PARLEY_BUILD_TESTS)
+            add_test(NAME example_${PARLEY_EXAMPLE}
+                COMMAND parley_example_${PARLEY_EXAMPLE})
+        endif()
+    endforeach()
+endif()
+
+if(PARLEY_INSTALL)
+    include(GNUInstallDirs)
+    include(CMakePackageConfigHelpers)
+
+    install(TARGETS parley EXPORT parleyTargets)
+    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(EXPORT parleyTargets
+        FILE parleyTargets.cmake
+        NAMESPACE parley::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/parley)
+
+    configure_package_config_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/parleyConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/parleyConfig.cmake
+        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/parley)
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/parleyConfigVersion.cmake
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMinorVersion)
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/parleyConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/parleyConfigVersion.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/parley)
+endif()
