@@ -4,11 +4,17 @@
 
 - Fix the compile-fail test harness under MSVC: a bare
   `cl.exe` invocation does not know where the standard
-  library headers live, so the harness now passes the
-  compiler's implicit include directories (and `/EHsc`)
-  explicitly. No library API or behavior change; the
-  v0.1.0 library itself built and passed on MSVC, only
-  its compile-fail tests could not run there.
+  library headers live, so the harness now builds each
+  misuse source as a one-file CMake project with the
+  outer build's generator, compiler, and standard.
+- Fix two MSVC diagnostics that buried the curated
+  static_asserts: `match()` with a missing branch
+  handler now reports "parley: offer handler missing"
+  instead of a hard error inside `invoke_result_t`
+  instantiation, and `send()` on an ended protocol now
+  reports "parley: protocol has ended" instead of a
+  message-type mismatch. No API or behavior change for
+  valid programs.
 
 ## 0.1.0
 

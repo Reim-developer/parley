@@ -192,7 +192,24 @@ struct make_offered<offer<B...>, Transport, MaxFrame> {
 };
 
 // match() support: every branch must be handled, all handlers
-// must agree on the return type.
+// must agree on the return type. invoke_result_t on a
+// non-callable branch is a hard error on some compilers,
+// which would bury the curated static_asserts in match();
+// safe_invoke_result yields void instead so the asserts
+// are the diagnostic.
+template <class V, class A, class = void>
+struct safe_invoke_result {
+    using type = void;
+};
+
+template <class V, class A>
+struct safe_invoke_result<V, A, std::void_t<std::invoke_result_t<V, A>>> {
+    using type = std::invoke_result_t<V, A>;
+};
+
+template <class V, class A>
+using safe_invoke_result_t = typename safe_invoke_result<V, A>::type;
+
 template <class Visitor, class Transport, std::size_t MaxFrame, class... B>
 struct match_traits;
 
@@ -202,7 +219,7 @@ struct match_traits<Visitor, Transport, MaxFrame, B0, Rest...> {
     using first_alt =
         offered<typename B0::label,
                 endpoint<typename B0::cont, Transport, MaxFrame>>;
-    using return_type = std::invoke_result_t<Visitor&, first_alt&&>;
+    using return_type = safe_invoke_result_t<Visitor&, first_alt&&>;
 
     static constexpr bool all_invocable =
         std::is_invocable_v<Visitor&, first_alt&&> &&
@@ -213,9 +230,10 @@ struct match_traits<Visitor, Transport, MaxFrame, B0, Rest...> {
          ...);
 
     static constexpr bool uniform_return =
+        !all_invocable ||
         (std::is_same_v<
              return_type,
-             std::invoke_result_t<
+             safe_invoke_result_t<
                  Visitor&,
                  offered<typename Rest::label,
                          endpoint<typename Rest::cont, Transport,
@@ -289,17 +307,30 @@ public:
     template <class Msg>
     auto send(Msg&& msg) && -> result<endpoint<detail::next_t<P>, Transport, MaxFrame>> {
         detail::assert_send_head<P>();
+        // Guarded by the head kind so that exactly one
+        // curated diagnostic fires: on a non-send head the
+        // assert_send_head message carries it, on a send
+        // head with the wrong type this one does. Unguarded,
+        // some compilers report the type mismatch on an
+        // ended protocol instead of "protocol has ended".
         static_assert(
-            std::is_same_v<std::decay_t<Msg>, detail::head_msg_t<P>>,
+            detail::head_kind_v<P> != detail::head_kind::send ||
+                std::is_same_v<std::decay_t<Msg>, detail::head_msg_t<P>>,
             "parley: wrong message type for send; the protocol's next "
             "send carries a different type");
         if (!alive_) return error::invalid_state;
         alive_ = false;
-        const auto payload = codec<detail::head_msg_t<P>>::encode(msg);
-        if (auto r = detail::write_frame(transport_, payload.data(),
-                                         payload.size());
-            !r) {
-            return r.error();
+        // The if constexpr keeps a mismatched Msg from
+        // cascading into encode() conversion errors after
+        // the curated asserts above have fired.
+        if constexpr (std::is_same_v<std::decay_t<Msg>,
+                                     detail::head_msg_t<P>>) {
+            const auto payload = codec<detail::head_msg_t<P>>::encode(msg);
+            if (auto r = detail::write_frame(transport_, payload.data(),
+                                             payload.size());
+                !r) {
+                return r.error();
+            }
         }
         return endpoint<detail::next_t<P>, Transport, MaxFrame>(
             std::move(transport_));
@@ -333,8 +364,9 @@ public:
     template <class Label>
     auto select() && -> result<endpoint<detail::branch_cont_t<P, Label>, Transport, MaxFrame>> {
         detail::assert_select_head<P>();
-        static_assert(detail::branch_index_v<P, Label> !=
-                          static_cast<std::size_t>(-1),
+        static_assert(detail::head_kind_v<P> != detail::head_kind::select ||
+                          detail::branch_index_v<P, Label> !=
+                              static_cast<std::size_t>(-1),
                       "parley: select label is not a branch of this "
                       "protocol choice");
         if (!alive_) return error::invalid_state;
@@ -386,15 +418,22 @@ public:
                       "type");
         auto offered_r = std::move(*this).offer();
         if (!offered_r) return offered_r.error();
-        if constexpr (std::is_void_v<typename traits::return_type>) {
-            std::visit(
-                [&](auto&& alt) { visitor(std::move(alt)); },
-                std::move(offered_r).value());
-            return {};
+        // Guarded so a missing or non-uniform handler
+        // reports only the curated asserts above, without
+        // cascading into std::visit instantiation errors.
+        if constexpr (traits::all_invocable && traits::uniform_return) {
+            if constexpr (std::is_void_v<typename traits::return_type>) {
+                std::visit(
+                    [&](auto&& alt) { visitor(std::move(alt)); },
+                    std::move(offered_r).value());
+                return {};
+            } else {
+                return std::visit(
+                    [&](auto&& alt) { return visitor(std::move(alt)); },
+                    std::move(offered_r).value());
+            }
         } else {
-            return std::visit(
-                [&](auto&& alt) { return visitor(std::move(alt)); },
-                std::move(offered_r).value());
+            return error::invalid_state;
         }
     }
 
