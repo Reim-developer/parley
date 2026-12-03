@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }} (${{ matrix.label }}, C++${{ matrix.std }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: gcc
+            cxx: g++
+            std: 17
+          - os: ubuntu-latest
+            label: gcc
+            cxx: g++
+            std: 20
+          - os: ubuntu-latest
+            label: gcc
+            cxx: g++
+            std: 23
+          - os: ubuntu-latest
+            label: clang
+            cxx: clang++
+            std: 17
+          - os: ubuntu-latest
+            label: clang
+            cxx: clang++
+            std: 20
+          - os: ubuntu-latest
+            label: clang
+            cxx: clang++
+            std: 23
+          - os: macos-latest
+            label: clang
+            cxx: clang++
+            std: 17
+          - os: macos-latest
+            label: clang
+            cxx: clang++
+            std: 20
+          - os: windows-latest
+            label: msvc
+            cxx: ""
+            std: 17
+          - os: windows-latest
+            label: msvc
+            cxx: ""
+            std: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.cxx }}" ]; then
+            export CXX="${{ matrix.cxx }}"
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  sanitizers:
+    name: ASan+UBSan (ubuntu, clang, C++17)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          export CXX=clang++
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
