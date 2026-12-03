@@ -1,0 +1,158 @@
+// Runtime failure handling: a hostile or broken peer must
+// produce clean error values, never undefined behavior or a
+// hang. A scripted transport feeds crafted byte streams.
+
+#include <parley/parley.hxx>
+
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+namespace {
+
+// Transport that replays a fixed byte script, then reports
+// peer-closed (recv returns 0). send_bytes optionally fails.
+struct scripted_transport {
+    std::vector<std::uint8_t> incoming;
+    std::size_t pos = 0;
+    bool fail_sends = false;
+    std::vector<std::uint8_t> sent;
+
+    scripted_transport() = default;
+    explicit scripted_transport(std::vector<std::uint8_t> script)
+        : incoming(std::move(script)) {}
+
+    bool send_bytes(const std::uint8_t* data, std::size_t size) {
+        if (fail_sends) return false;
+        sent.insert(sent.end(), data, data + size);
+        return true;
+    }
+
+    std::size_t recv_bytes(std::uint8_t* data, std::size_t size) {
+        const std::size_t avail = incoming.size() - pos;
+        const std::size_t n = size < avail ? size : avail;
+        if (n > 0) std::memcpy(data, incoming.data() + pos, n);
+        pos += n;
+        return n;
+    }
+};
+
+std::vector<std::uint8_t> frame_of(const std::vector<std::uint8_t>& payload) {
+    std::vector<std::uint8_t> out(4);
+    parley::detail::store_le32(out.data(),
+                               static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
+struct Msg { std::uint32_t n; };
+struct Yes {};
+struct No {};
+
+using recv_proto = parley::recv<Msg>;
+
+TEST(Errors, TruncatedPayload) {
+    auto bytes = frame_of({1, 2, 3, 4});
+    bytes.resize(bytes.size() - 2);  // cut the payload short
+    parley::endpoint<recv_proto, scripted_transport> ep{
+        scripted_transport{bytes}};
+    auto r = std::move(ep).recv();
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::truncated_frame);
+}
+
+TEST(Errors, TruncatedHeader) {
+    parley::endpoint<recv_proto, scripted_transport> ep{
+        scripted_transport{{0x04, 0x00}}};
+    auto r = std::move(ep).recv();
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::truncated_frame);
+}
+
+TEST(Errors, PeerClosedBetweenFrames) {
+    parley::endpoint<recv_proto, scripted_transport> ep{
+        scripted_transport{}};
+    auto r = std::move(ep).recv();
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::peer_closed);
+}
+
+TEST(Errors, OversizedLengthPrefix) {
+    std::vector<std::uint8_t> bytes(4);
+    parley::detail::store_le32(bytes.data(), 0xffffffffu);
+    parley::endpoint<recv_proto, scripted_transport, 1024> ep{
+        scripted_transport{bytes}};
+    auto r = std::move(ep).recv();
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::frame_too_large);
+}
+
+TEST(Errors, DecodeFailureOnGarbagePayload) {
+    // Msg needs exactly 4 payload bytes; send 3.
+    auto bytes = frame_of({9, 9, 9});
+    parley::endpoint<recv_proto, scripted_transport> ep{
+        scripted_transport{bytes}};
+    auto r = std::move(ep).recv();
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::decode_failed);
+}
+
+TEST(Errors, UnknownBranchLabelIsProtocolViolation) {
+    using proto = parley::offer<parley::branch<Yes, parley::end>,
+                                parley::branch<No, parley::end>>;
+    std::vector<std::uint8_t> payload(4);
+    parley::detail::store_le32(payload.data(), 7);  // no branch 7
+    parley::endpoint<proto, scripted_transport> ep{
+        scripted_transport{frame_of(payload)}};
+    auto r = std::move(ep).offer();
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::protocol_violation);
+}
+
+TEST(Errors, MalformedBranchFrameIsProtocolViolation) {
+    using proto = parley::offer<parley::branch<Yes, parley::end>,
+                                parley::branch<No, parley::end>>;
+    parley::endpoint<proto, scripted_transport> ep{
+        scripted_transport{frame_of({1, 2})}};  // label frame must be 4B
+    auto r = std::move(ep).offer();
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::protocol_violation);
+}
+
+TEST(Errors, SendTransportFailure) {
+    scripted_transport t;
+    t.fail_sends = true;
+    parley::endpoint<parley::send<Msg>, scripted_transport> ep{std::move(t)};
+    auto r = std::move(ep).send(Msg{1});
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::transport_error);
+    // A failed send consumes the endpoint: stream state unknown.
+    EXPECT_FALSE(ep.alive());
+}
+
+TEST(Errors, GarbageBytesDoNotHangOrCrash) {
+    std::vector<std::uint8_t> garbage(64, 0xab);
+    parley::endpoint<recv_proto, scripted_transport> ep{
+        scripted_transport{garbage}};
+    auto r = std::move(ep).recv();
+    ASSERT_FALSE(r);
+    // 0xabababab length prefix exceeds the default frame cap.
+    EXPECT_EQ(r.error(), parley::error::frame_too_large);
+}
+
+TEST(Errors, ValidFrameAfterHostileLengthIsNotRead) {
+    // The length check fires before payload bytes are read,
+    // so a hostile peer cannot make us buffer unboundedly.
+    std::vector<std::uint8_t> bytes(4);
+    parley::detail::store_le32(bytes.data(), 5000);
+    bytes.insert(bytes.end(), 5000, 0x00);
+    parley::endpoint<recv_proto, scripted_transport, 1024> ep{
+        scripted_transport{bytes}};
+    auto r = std::move(ep).recv();
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::frame_too_large);
+}
+
+}  // namespace

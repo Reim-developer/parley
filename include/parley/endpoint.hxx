@@ -322,6 +322,14 @@ public:
                 std::move(transport_)));
     }
 
+    // Chooses a branch of a select. The label is a tag type;
+    // pass an instance (select(Quit{})) so the label is
+    // deduced, or name it explicitly (select<Quit>()).
+    template <class Label>
+    auto select(Label) && -> result<endpoint<detail::branch_cont_t<P, std::decay_t<Label>>, Transport, MaxFrame>> {
+        return std::move(*this).template select<std::decay_t<Label>>();
+    }
+
     template <class Label>
     auto select() && -> result<endpoint<detail::branch_cont_t<P, Label>, Transport, MaxFrame>> {
         detail::assert_select_head<P>();

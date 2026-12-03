@@ -1,0 +1,133 @@
+// Codec round-trips and rejection of malformed payloads.
+
+#include <parley/parley.hxx>
+
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+namespace {
+
+template <class T>
+T round_trip(const T& value) {
+    const auto bytes = parley::codec<T>::encode(value);
+    auto decoded = parley::codec<T>::decode(bytes.data(), bytes.size());
+    EXPECT_TRUE(decoded);
+    return std::move(decoded).value();
+}
+
+TEST(Codec, IntegersAreLittleEndianFixedWidth) {
+    const auto bytes = parley::codec<std::uint32_t>::encode(0x01020304u);
+    ASSERT_EQ(bytes.size(), 4u);
+    EXPECT_EQ(bytes[0], 0x04);
+    EXPECT_EQ(bytes[1], 0x03);
+    EXPECT_EQ(bytes[2], 0x02);
+    EXPECT_EQ(bytes[3], 0x01);
+    EXPECT_EQ(round_trip<std::uint32_t>(0xdeadbeefu), 0xdeadbeefu);
+    EXPECT_EQ(round_trip<std::int64_t>(-1234567890123ll), -1234567890123ll);
+    EXPECT_EQ(round_trip<std::int16_t>(-2), -2);
+    EXPECT_EQ(round_trip<std::uint8_t>(255), 255);
+}
+
+TEST(Codec, FloatsAreBitExact) {
+    EXPECT_EQ(round_trip<float>(1.5f), 1.5f);
+    EXPECT_EQ(round_trip<double>(-0.25), -0.25);
+    const double inf = std::numeric_limits<double>::infinity();
+    EXPECT_EQ(round_trip<double>(inf), inf);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double back = round_trip<double>(nan);
+    std::uint64_t a = 0, b = 0;
+    std::memcpy(&a, &nan, 8);
+    std::memcpy(&b, &back, 8);
+    EXPECT_EQ(a, b);
+}
+
+TEST(Codec, BoolRejectsNonBooleanBytes) {
+    EXPECT_TRUE(round_trip<bool>(true));
+    EXPECT_FALSE(round_trip<bool>(false));
+    const std::uint8_t bad = 7;
+    auto decoded = parley::codec<bool>::decode(&bad, 1);
+    ASSERT_FALSE(decoded);
+    EXPECT_EQ(decoded.error(), parley::error::decode_failed);
+}
+
+TEST(Codec, WrongSizeIsDecodeFailure) {
+    const std::uint8_t two[2] = {1, 2};
+    auto decoded = parley::codec<std::uint32_t>::decode(two, 2);
+    ASSERT_FALSE(decoded);
+    EXPECT_EQ(decoded.error(), parley::error::decode_failed);
+    auto empty = parley::codec<std::uint32_t>::decode(two, 0);
+    ASSERT_FALSE(empty);
+}
+
+TEST(Codec, StringsAndBytesAreRaw) {
+    EXPECT_EQ(round_trip<std::string>("hello"), "hello");
+    EXPECT_EQ(round_trip<std::string>(""), "");
+    const std::vector<std::uint8_t> blob = {0, 1, 2, 250, 255};
+    EXPECT_EQ(round_trip<std::vector<std::uint8_t>>(blob), blob);
+}
+
+struct Point {
+    std::int32_t x;
+    std::int32_t y;
+};
+
+TEST(Codec, TriviallyCopyableUsesObjectRepresentation) {
+    const Point p = round_trip<Point>(Point{3, -4});
+    EXPECT_EQ(p.x, 3);
+    EXPECT_EQ(p.y, -4);
+    const std::uint8_t short_buf[3] = {0, 0, 0};
+    auto decoded = parley::codec<Point>::decode(short_buf, 3);
+    ASSERT_FALSE(decoded);
+    EXPECT_EQ(decoded.error(), parley::error::decode_failed);
+}
+
+struct Custom {
+    std::uint32_t id;
+    std::string name;
+};
+
+}  // namespace
+
+template <>
+struct parley::codec<Custom> {
+    static std::vector<std::uint8_t> encode(const Custom& c) {
+        auto out = parley::codec<std::uint32_t>::encode(c.id);
+        const auto name = parley::codec<std::string>::encode(c.name);
+        out.insert(out.end(), name.begin(), name.end());
+        return out;
+    }
+    static parley::result<Custom> decode(const std::uint8_t* data,
+                                         std::size_t size) {
+        if (size < 4) return parley::error::decode_failed;
+        auto id = parley::codec<std::uint32_t>::decode(data, 4);
+        if (!id) return id.error();
+        auto name = parley::codec<std::string>::decode(data + 4, size - 4);
+        if (!name) return name.error();
+        return Custom{std::move(id).value(), std::move(name).value()};
+    }
+};
+
+namespace {
+
+TEST(Codec, UserSpecialization) {
+    const Custom back = round_trip<Custom>(Custom{9, "parley"});
+    EXPECT_EQ(back.id, 9u);
+    EXPECT_EQ(back.name, "parley");
+}
+
+TEST(Result, ValueAndErrorAccess) {
+    parley::result<int> ok = 5;
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(ok.value(), 5);
+    parley::result<int> bad = parley::error::decode_failed;
+    ASSERT_FALSE(bad);
+    EXPECT_EQ(bad.error(), parley::error::decode_failed);
+    EXPECT_EQ(parley::to_string(bad.error()), std::string("decode_failed"));
+}
+
+}  // namespace

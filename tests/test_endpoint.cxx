@@ -1,0 +1,300 @@
+// Endpoint flows over memory_transport: recursion, choice,
+// nested recursion, and the offer variant API.
+
+#include <parley/parley.hxx>
+
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+#include <gtest/gtest.h>
+
+namespace {
+
+struct Loop {};
+struct Inner {};
+struct Auth { std::string user; };
+struct Welcome { std::uint32_t session; };
+struct Query {};
+struct Quit {};
+struct Request { std::string text; };
+struct Response { std::string rows; };
+struct Ping { std::uint32_t n; };
+struct Pong { std::uint32_t n; };
+struct Accept {};
+struct Reject {};
+
+}  // namespace
+
+template <>
+struct parley::codec<Auth> {
+    static std::vector<std::uint8_t> encode(const Auth& a) {
+        return parley::codec<std::string>::encode(a.user);
+    }
+    static parley::result<Auth> decode(const std::uint8_t* d, std::size_t n) {
+        auto s = parley::codec<std::string>::decode(d, n);
+        if (!s) return s.error();
+        return Auth{std::move(s).value()};
+    }
+};
+
+template <>
+struct parley::codec<Request> {
+    static std::vector<std::uint8_t> encode(const Request& r) {
+        return parley::codec<std::string>::encode(r.text);
+    }
+    static parley::result<Request> decode(const std::uint8_t* d,
+                                          std::size_t n) {
+        auto s = parley::codec<std::string>::decode(d, n);
+        if (!s) return s.error();
+        return Request{std::move(s).value()};
+    }
+};
+
+template <>
+struct parley::codec<Response> {
+    static std::vector<std::uint8_t> encode(const Response& r) {
+        return parley::codec<std::string>::encode(r.rows);
+    }
+    static parley::result<Response> decode(const std::uint8_t* d,
+                                           std::size_t n) {
+        auto s = parley::codec<std::string>::decode(d, n);
+        if (!s) return s.error();
+        return Response{std::move(s).value()};
+    }
+};
+
+namespace {
+
+using client_proto = parley::seq<
+    parley::send<Auth>, parley::recv<Welcome>,
+    parley::rec<Loop,
+                parley::select<parley::branch<
+                                   Query, parley::seq<parley::send<Request>,
+                                                      parley::recv<Response>,
+                                                      parley::var<Loop>>>,
+                               parley::branch<Quit, parley::end>>>>;
+
+// Serves queries until Quit; returns the number served.
+template <class EP>
+int serve(EP&& ep) {
+    auto r = std::move(ep).match([](auto&& alt) -> int {
+        using Alt = std::decay_t<decltype(alt)>;
+        if constexpr (std::is_same_v<typename Alt::label, Query>) {
+            auto req = std::move(alt.endpoint).recv();
+            if (!req) return -1;
+            const std::string text = req.value().first.text;
+            auto resp = std::move(req).value().second.send(
+                Response{"rows for " + text});
+            if (!resp) return -2;
+            const int rest = serve(std::move(resp).value());
+            return rest < 0 ? rest : rest + 1;
+        } else {
+            return 0;
+        }
+    });
+    return r ? r.value() : -3;
+}
+
+TEST(Endpoint, AuthQueryLoopWithRecursion) {
+    auto [client, server] = parley::make_pair<client_proto>();
+
+    auto c1 = std::move(client).send(Auth{"reim"});
+    ASSERT_TRUE(c1);
+    auto s1 = std::move(server).recv();
+    ASSERT_TRUE(s1);
+    EXPECT_EQ(s1.value().first.user, "reim");
+    auto s2 = std::move(s1).value().second.send(Welcome{7});
+    ASSERT_TRUE(s2);
+    auto c2 = std::move(c1).value().recv();
+    ASSERT_TRUE(c2);
+    EXPECT_EQ(c2.value().first.session, 7u);
+
+    // The server loop runs on a thread because it blocks on
+    // offer while the client drives two queries then quits.
+    int served = -99;
+    auto server_ep = std::move(s2).value();
+    std::thread server_thread([&] { served = serve(std::move(server_ep)); });
+
+    auto client_ep = std::move(c2).value().second;
+    for (int i = 0; i < 2; ++i) {
+        auto sel = std::move(client_ep).select(Query{});
+        ASSERT_TRUE(sel);
+        auto sent = std::move(sel).value().send(
+            Request{"q" + std::to_string(i)});
+        ASSERT_TRUE(sent);
+        auto resp = std::move(sent).value().recv();
+        ASSERT_TRUE(resp);
+        EXPECT_EQ(resp.value().first.rows, "rows for q" + std::to_string(i));
+        client_ep = std::move(resp).value().second;
+    }
+    auto quit = std::move(client_ep).select(Quit{});
+    ASSERT_TRUE(quit);
+
+    server_thread.join();
+    EXPECT_EQ(served, 2);
+}
+
+TEST(Endpoint, PingPongRecursion) {
+    using proto = parley::rec<Loop, parley::send<Ping, parley::recv<Pong, parley::var<Loop>>>>;
+    auto [a, b] = parley::make_pair<proto>();
+
+    auto a_ep = std::move(a);
+    auto b_ep = std::move(b);
+    for (std::uint32_t i = 0; i < 5; ++i) {
+        auto sent = std::move(a_ep).send(Ping{i});
+        ASSERT_TRUE(sent);
+        auto got = std::move(b_ep).recv();
+        ASSERT_TRUE(got);
+        EXPECT_EQ(got.value().first.n, i);
+        auto replied = std::move(got).value().second.send(Pong{i * 10});
+        ASSERT_TRUE(replied);
+        auto back = std::move(sent).value().recv();
+        ASSERT_TRUE(back);
+        EXPECT_EQ(back.value().first.n, i * 10);
+        a_ep = std::move(back).value().second;
+        b_ep = std::move(replied).value();
+    }
+}
+
+TEST(Endpoint, OfferVariantApi) {
+    using proto = parley::select<parley::branch<Accept, parley::send<Ping>>,
+                                 parley::branch<Reject, parley::end>>;
+    auto [a, b] = parley::make_pair<proto>();
+
+    auto sel = std::move(a).select(Accept{});
+    ASSERT_TRUE(sel);
+    auto sent = std::move(sel).value().send(Ping{3});
+    ASSERT_TRUE(sent);
+
+    auto offered = std::move(b).offer();
+    ASSERT_TRUE(offered);
+    bool saw_accept = false;
+    std::visit(
+        [&](auto&& alt) {
+            using Alt = std::decay_t<decltype(alt)>;
+            if constexpr (std::is_same_v<typename Alt::label, Accept>) {
+                saw_accept = true;
+                auto got = std::move(alt.endpoint).recv();
+                ASSERT_TRUE(got);
+                EXPECT_EQ(got.value().first.n, 3u);
+            }
+        },
+        std::move(offered).value());
+    EXPECT_TRUE(saw_accept);
+}
+
+TEST(Endpoint, NestedRecursion) {
+    // Outer loop: send Ping; inner loop: exchange Pong/Ping,
+    // then Quit returns to the outer head.
+    using proto = parley::rec<
+        Loop, parley::send<
+                  Ping, parley::rec<
+                            Inner, parley::recv<Pong, parley::select<
+                                parley::branch<Query, parley::send<Ping, parley::var<Inner>>>,
+                                parley::branch<Quit, parley::var<Loop>>>>>>>;
+    auto [a, b] = parley::make_pair<proto>();
+
+    auto a1 = std::move(a).send(Ping{1});
+    ASSERT_TRUE(a1);
+    auto b1 = std::move(b).recv();
+    ASSERT_TRUE(b1);
+    EXPECT_EQ(b1.value().first.n, 1u);
+
+    // b (dual) sends Pong, then offers Query/Quit.
+    auto b2 = std::move(b1).value().second.send(Pong{1});
+    ASSERT_TRUE(b2);
+    auto a2 = std::move(a1).value().recv();
+    ASSERT_TRUE(a2);
+    EXPECT_EQ(a2.value().first.n, 1u);
+
+    // a selects Query and sends another Ping; b answers with
+    // Pong and returns to the inner offer. b runs on a thread
+    // because its second offer blocks until a selects Quit.
+    auto a3 = std::move(a2).value().second.select(Query{});
+    ASSERT_TRUE(a3);
+    auto a4 = std::move(a3).value().send(Ping{2});
+    ASSERT_TRUE(a4);
+
+    int b_result = -99;
+    auto b_ep = std::move(b2).value();
+    std::thread b_thread([&] {
+        auto b3 = std::move(b_ep).match([](auto&& alt) -> int {
+            using Alt = std::decay_t<decltype(alt)>;
+            if constexpr (std::is_same_v<typename Alt::label, Query>) {
+                auto got = std::move(alt.endpoint).recv();
+                if (!got) return -1;
+                if (got.value().first.n != 2u) return -2;
+                auto sent = std::move(got).value().second.send(Pong{2});
+                if (!sent) return -3;
+                // Back at the inner offer: expect Quit next.
+                auto quit =
+                    std::move(sent).value().match([](auto&& alt2) -> int {
+                        using Alt2 = std::decay_t<decltype(alt2)>;
+                        if constexpr (std::is_same_v<typename Alt2::label,
+                                                     Quit>) {
+                            // Inner Quit returns to the outer head:
+                            // recv Ping.
+                            auto outer = std::move(alt2.endpoint).recv();
+                            if (!outer) return -4;
+                            return outer.value().first.n == 3u ? 1 : -5;
+                        }
+                        return -6;
+                    });
+                return quit ? quit.value() : -7;
+            }
+            return 0;
+        });
+        b_result = b3 ? b3.value() : -8;
+    });
+
+    auto a5 = std::move(a4).value().recv();
+    ASSERT_TRUE(a5);
+    EXPECT_EQ(a5.value().first.n, 2u);
+
+    // Quit the inner loop, back to outer head: send Ping again.
+    auto a6 = std::move(a5).value().second.select(Quit{});
+    ASSERT_TRUE(a6);
+    auto a7 = std::move(a6).value().send(Ping{3});
+    ASSERT_TRUE(a7);
+
+    b_thread.join();
+    EXPECT_EQ(b_result, 1);
+}
+
+TEST(Endpoint, MovedFromEndpointIsInvalidState) {
+    auto [a, b] = parley::make_pair<parley::send<Ping, parley::send<Pong>>>();
+    auto moved = std::move(a);
+    EXPECT_FALSE(a.alive());
+    auto r = std::move(a).send(Ping{1});
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::invalid_state);
+    // The moved-to endpoint still works.
+    auto ok = std::move(moved).send(Ping{1});
+    ASSERT_TRUE(ok);
+    auto got = std::move(b).recv();
+    ASSERT_TRUE(got);
+}
+
+TEST(Endpoint, ConsumedEndpointCannotBeReused) {
+    auto [a, b] = parley::make_pair<parley::send<Ping, parley::send<Pong>>>();
+    auto r1 = std::move(a).send(Ping{1});
+    ASSERT_TRUE(r1);
+    // a was consumed by the first send; a second send on the
+    // same object is a runtime invalid_state, never UB.
+    auto r2 = std::move(a).send(Ping{2});
+    ASSERT_FALSE(r2);
+    EXPECT_EQ(r2.error(), parley::error::invalid_state);
+    (void)b;
+}
+
+TEST(Endpoint, EndEndpointHasNoOperations) {
+    auto [a, b] = parley::make_pair<parley::end>();
+    EXPECT_TRUE(a.alive());
+    EXPECT_TRUE(b.alive());
+    // Dropping end endpoints closes the transports cleanly.
+}
+
+}  // namespace
