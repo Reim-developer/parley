@@ -73,11 +73,11 @@ int receive_chunks(EP&& ep) {
                         auto chunk = std::move(alt.endpoint).recv();
                         if (!chunk) return chunk.error_info();
                         total += static_cast<int>(
-                            chunk.value().first.bytes.size());
+                            chunk.value().msg.bytes.size());
                         std::printf("receiver: chunk '%s'\n",
-                                    chunk.value().first.bytes.c_str());
+                                    chunk.value().msg.bytes.c_str());
                         return parley::again(
-                            std::move(chunk).value().second);
+                            std::move(chunk).value().next);
                     } else {
                         std::printf("receiver: transfer done\n");
                         return parley::done(total);
@@ -97,11 +97,11 @@ int main() {
     auto r1 = std::move(receiver).recv();
     if (!check(r1.has_value(), "recv FileOffer")) return 1;
     std::printf("receiver: offered %s (%u bytes)\n",
-                r1.value().first.name.c_str(), r1.value().first.size);
+                r1.value().msg.name.c_str(), r1.value().msg.size);
 
     // The receiver accepts, then drives the chunk loop by
     // offering Chunk/Done on its side (select on the sender).
-    auto r2 = std::move(r1).value().second.select(Accept{});
+    auto r2 = std::move(r1).value().next.select(Accept{});
     if (!check(r2.has_value(), "select Accept")) return 1;
 
     auto s2 = std::move(s1).value().match([](auto&& alt) -> int {
@@ -121,7 +121,7 @@ int main() {
             auto reason = std::move(alt.endpoint).recv();
             if (!reason) return -4;
             std::printf("sender: rejected: %s\n",
-                        reason.value().first.text.c_str());
+                        reason.value().msg.text.c_str());
             return 1;
         }
     });

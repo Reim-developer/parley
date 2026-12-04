@@ -59,8 +59,8 @@ TEST(LoopDriver, TwoHundredThousandIterations) {
                             if (!ping) return ping.error_info();
                             auto pong = std::move(ping)
                                             .value()
-                                            .second.send(
-                                                Pong{ping.value().first.n +
+                                            .next.send(
+                                                Pong{ping.value().msg.n +
                                                      1});
                             if (!pong) return pong.error_info();
                             ++served;
@@ -90,11 +90,11 @@ TEST(LoopDriver, TwoHundredThousandIterations) {
             if (!sent) return sent.error_info();
             auto pong = std::move(sent).value().recv();
             if (!pong) return pong.error_info();
-            if (pong.value().first.n != round + 1) {
+            if (pong.value().msg.n != round + 1) {
                 return parley::error::protocol_violation;
             }
             ++round;
-            return parley::again(std::move(pong).value().second);
+            return parley::again(std::move(pong).value().next);
         });
 
     server_thread.join();

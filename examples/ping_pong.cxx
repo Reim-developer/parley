@@ -44,13 +44,13 @@ int main() {
         if (!check(sent.has_value(), "send Ping")) return 1;
         auto got = std::move(b_ep).recv();
         if (!check(got.has_value(), "recv Ping")) return 1;
-        std::printf("b received Ping(%u)\n", got.value().first.n);
-        auto replied = std::move(got).value().second.send(Pong{i * 10});
+        std::printf("b received Ping(%u)\n", got.value().msg.n);
+        auto replied = std::move(got).value().next.send(Pong{i * 10});
         if (!check(replied.has_value(), "send Pong")) return 1;
         auto back = std::move(sent).value().recv();
         if (!check(back.has_value(), "recv Pong")) return 1;
-        std::printf("a received Pong(%u)\n", back.value().first.n);
-        a_ep = std::move(back).value().second;
+        std::printf("a received Pong(%u)\n", back.value().msg.n);
+        a_ep = std::move(back).value().next;
         b_ep = std::move(replied).value();
     }
     std::printf("ping_pong ok\n");

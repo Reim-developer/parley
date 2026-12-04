@@ -64,11 +64,11 @@ bool round_trips(A a, B b, int rounds, const Msg& m1, const Msg& m2) {
         if (!a1) return false;
         auto b1 = std::move(b).recv();
         if (!b1) return false;
-        auto b2 = std::move(b1).value().second.send(m2);
+        auto b2 = std::move(b1).value().next.send(m2);
         if (!b2) return false;
         auto a2 = std::move(a1).value().recv();
         if (!a2) return false;
-        a = std::move(a2).value().second;
+        a = std::move(a2).value().next;
         b = std::move(b2).value();
     }
     return true;
@@ -85,9 +85,9 @@ TEST(Alloc, FixedSizeRoundTripsDoNotAllocate) {
     {
         auto e1 = std::move(e).send(M{1});
         auto f1 = std::move(f).recv();
-        auto f2 = std::move(f1).value().second.send(M{2});
+        auto f2 = std::move(f1).value().next.send(M{2});
         auto e2 = std::move(e1).value().recv();
-        e = std::move(e2).value().second;
+        e = std::move(e2).value().next;
         f = std::move(f2).value();
         ok = e2.has_value();
     }
@@ -106,9 +106,9 @@ TEST(Alloc, StringRoundTripsDoNotAllocate) {
     {
         auto c1 = std::move(c).send(std::string("ping"));
         auto d1 = std::move(d).recv();
-        auto d2 = std::move(d1).value().second.send(std::string("pong"));
+        auto d2 = std::move(d1).value().next.send(std::string("pong"));
         auto c2 = std::move(c1).value().recv();
-        c = std::move(c2).value().second;
+        c = std::move(c2).value().next;
         d = std::move(d2).value();
         ok = c2.has_value();
     }

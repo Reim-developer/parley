@@ -221,7 +221,7 @@ TEST(WouldBlock, RecvRetriesWithoutConsuming) {
 
     auto r3 = std::move(ep).recv();
     ASSERT_TRUE(r3);
-    EXPECT_EQ(r3.value().first.n, 77u);
+    EXPECT_EQ(r3.value().msg.n, 77u);
     EXPECT_FALSE(ep.alive());
 }
 
@@ -243,7 +243,7 @@ TEST(WouldBlock, MidFrameResume) {
         ASSERT_LT(retries, 20);
     }
     ASSERT_TRUE(r);
-    EXPECT_EQ(r.value().first.n, 1234u);
+    EXPECT_EQ(r.value().msg.n, 1234u);
     EXPECT_GT(retries, 0);
 }
 

@@ -68,8 +68,8 @@ int serve(EP&& ep) {
         if constexpr (std::is_same_v<typename Alt::label, Query>) {
             auto req = std::move(alt.endpoint).recv();
             if (!req) return -1;
-            const std::string text = req.value().first.text;
-            auto resp = std::move(req).value().second.send(
+            const std::string text = req.value().msg.text;
+            auto resp = std::move(req).value().next.send(
                 Response{"rows for " + text});
             if (!resp) return -2;
             const int rest = serve(std::move(resp).value());
@@ -81,6 +81,18 @@ int serve(EP&& ep) {
     return r ? r.value() : -3;
 }
 
+TEST(Endpoint, RecvReturnsReceivedWithBindings) {
+    auto [a, b] = parley::make_pair<parley::send<Ping>>();
+    auto sent = std::move(a).send(Ping{9});
+    ASSERT_TRUE(sent);
+    auto got = std::move(b).recv();
+    ASSERT_TRUE(got);
+    auto [msg, next] = std::move(got).value();
+    EXPECT_EQ(msg.n, 9u);
+    static_assert(std::is_same_v<decltype(msg), Ping>);
+    (void)next;
+}
+
 TEST(Endpoint, AuthQueryLoopWithRecursion) {
     auto [client, server] = parley::make_pair<client_proto>();
 
@@ -88,12 +100,12 @@ TEST(Endpoint, AuthQueryLoopWithRecursion) {
     ASSERT_TRUE(c1);
     auto s1 = std::move(server).recv();
     ASSERT_TRUE(s1);
-    EXPECT_EQ(s1.value().first.user, "reim");
-    auto s2 = std::move(s1).value().second.send(Welcome{7});
+    EXPECT_EQ(s1.value().msg.user, "reim");
+    auto s2 = std::move(s1).value().next.send(Welcome{7});
     ASSERT_TRUE(s2);
     auto c2 = std::move(c1).value().recv();
     ASSERT_TRUE(c2);
-    EXPECT_EQ(c2.value().first.session, 7u);
+    EXPECT_EQ(c2.value().msg.session, 7u);
 
     // The server loop runs on a thread because it blocks on
     // offer while the client drives two queries then quits.
@@ -101,7 +113,7 @@ TEST(Endpoint, AuthQueryLoopWithRecursion) {
     auto server_ep = std::move(s2).value();
     std::thread server_thread([&] { served = serve(std::move(server_ep)); });
 
-    auto client_ep = std::move(c2).value().second;
+    auto client_ep = std::move(c2).value().next;
     for (int i = 0; i < 2; ++i) {
         auto sel = std::move(client_ep).select(Query{});
         ASSERT_TRUE(sel);
@@ -110,8 +122,8 @@ TEST(Endpoint, AuthQueryLoopWithRecursion) {
         ASSERT_TRUE(sent);
         auto resp = std::move(sent).value().recv();
         ASSERT_TRUE(resp);
-        EXPECT_EQ(resp.value().first.rows, "rows for q" + std::to_string(i));
-        client_ep = std::move(resp).value().second;
+        EXPECT_EQ(resp.value().msg.rows, "rows for q" + std::to_string(i));
+        client_ep = std::move(resp).value().next;
     }
     auto quit = std::move(client_ep).select(Quit{});
     ASSERT_TRUE(quit);
@@ -131,13 +143,13 @@ TEST(Endpoint, PingPongRecursion) {
         ASSERT_TRUE(sent);
         auto got = std::move(b_ep).recv();
         ASSERT_TRUE(got);
-        EXPECT_EQ(got.value().first.n, i);
-        auto replied = std::move(got).value().second.send(Pong{i * 10});
+        EXPECT_EQ(got.value().msg.n, i);
+        auto replied = std::move(got).value().next.send(Pong{i * 10});
         ASSERT_TRUE(replied);
         auto back = std::move(sent).value().recv();
         ASSERT_TRUE(back);
-        EXPECT_EQ(back.value().first.n, i * 10);
-        a_ep = std::move(back).value().second;
+        EXPECT_EQ(back.value().msg.n, i * 10);
+        a_ep = std::move(back).value().next;
         b_ep = std::move(replied).value();
     }
 }
@@ -162,7 +174,7 @@ TEST(Endpoint, OfferVariantApi) {
                 saw_accept = true;
                 auto got = std::move(alt.endpoint).recv();
                 ASSERT_TRUE(got);
-                EXPECT_EQ(got.value().first.n, 3u);
+                EXPECT_EQ(got.value().msg.n, 3u);
             }
         },
         std::move(offered).value());
@@ -184,19 +196,19 @@ TEST(Endpoint, NestedRecursion) {
     ASSERT_TRUE(a1);
     auto b1 = std::move(b).recv();
     ASSERT_TRUE(b1);
-    EXPECT_EQ(b1.value().first.n, 1u);
+    EXPECT_EQ(b1.value().msg.n, 1u);
 
     // b (dual) sends Pong, then offers Query/Quit.
-    auto b2 = std::move(b1).value().second.send(Pong{1});
+    auto b2 = std::move(b1).value().next.send(Pong{1});
     ASSERT_TRUE(b2);
     auto a2 = std::move(a1).value().recv();
     ASSERT_TRUE(a2);
-    EXPECT_EQ(a2.value().first.n, 1u);
+    EXPECT_EQ(a2.value().msg.n, 1u);
 
     // a selects Query and sends another Ping; b answers with
     // Pong and returns to the inner offer. b runs on a thread
     // because its second offer blocks until a selects Quit.
-    auto a3 = std::move(a2).value().second.select(Query{});
+    auto a3 = std::move(a2).value().next.select(Query{});
     ASSERT_TRUE(a3);
     auto a4 = std::move(a3).value().send(Ping{2});
     ASSERT_TRUE(a4);
@@ -209,8 +221,8 @@ TEST(Endpoint, NestedRecursion) {
             if constexpr (std::is_same_v<typename Alt::label, Query>) {
                 auto got = std::move(alt.endpoint).recv();
                 if (!got) return -1;
-                if (got.value().first.n != 2u) return -2;
-                auto sent = std::move(got).value().second.send(Pong{2});
+                if (got.value().msg.n != 2u) return -2;
+                auto sent = std::move(got).value().next.send(Pong{2});
                 if (!sent) return -3;
                 // Back at the inner offer: expect Quit next.
                 auto quit =
@@ -222,7 +234,7 @@ TEST(Endpoint, NestedRecursion) {
                             // recv Ping.
                             auto outer = std::move(alt2.endpoint).recv();
                             if (!outer) return -4;
-                            return outer.value().first.n == 3u ? 1 : -5;
+                            return outer.value().msg.n == 3u ? 1 : -5;
                         }
                         return -6;
                     });
@@ -235,10 +247,10 @@ TEST(Endpoint, NestedRecursion) {
 
     auto a5 = std::move(a4).value().recv();
     ASSERT_TRUE(a5);
-    EXPECT_EQ(a5.value().first.n, 2u);
+    EXPECT_EQ(a5.value().msg.n, 2u);
 
     // Quit the inner loop, back to outer head: send Ping again.
-    auto a6 = std::move(a5).value().second.select(Quit{});
+    auto a6 = std::move(a5).value().next.select(Quit{});
     ASSERT_TRUE(a6);
     auto a7 = std::move(a6).value().send(Ping{3});
     ASSERT_TRUE(a7);

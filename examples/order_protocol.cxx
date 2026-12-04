@@ -65,10 +65,10 @@ int venue(EP&& ep) {
         [&orders_seen](auto&& ep) -> parley::result<outcome> {
             auto order = std::move(ep).recv();
             if (!order) return order.error_info();
-            const NewOrder o = order.value().first;
+            const NewOrder o = order.value().msg;
             std::printf("venue: order %s x%u\n", o.symbol.c_str(),
                         o.qty);
-            auto ep2 = std::move(order).value().second;
+            auto ep2 = std::move(order).value().next;
             ++orders_seen;
             if (orders_seen >= 3) {
                 auto closed = std::move(ep2).select(Closed{});
@@ -117,23 +117,23 @@ int run_client(EP&& ep, const NewOrder* orders, std::size_t count) {
                         auto fill = std::move(alt.endpoint).recv();
                         if (!fill) return fill.error_info();
                         std::printf("client: filled %u @ %u cents\n",
-                                    fill.value().first.qty,
-                                    fill.value().first.price_cents);
+                                    fill.value().msg.qty,
+                                    fill.value().msg.price_cents);
                         ++index;
                         ++answered;
                         return parley::again(
-                            std::move(fill).value().second);
+                            std::move(fill).value().next);
                     } else if constexpr (std::is_same_v<
                                              typename Alt::label,
                                              Rejected>) {
                         auto reason = std::move(alt.endpoint).recv();
                         if (!reason) return reason.error_info();
                         std::printf("client: rejected: %s\n",
-                                    reason.value().first.text.c_str());
+                                    reason.value().msg.text.c_str());
                         ++index;
                         ++answered;
                         return parley::again(
-                            std::move(reason).value().second);
+                            std::move(reason).value().next);
                     } else {
                         std::printf("client: venue closed the session\n");
                         return parley::done(answered);

@@ -104,7 +104,7 @@ TEST(Protocol, DualEndpointsConnect) {
     ASSERT_TRUE(c);
     auto s = std::move(server).recv();
     ASSERT_TRUE(s);
-    auto s2 = std::move(s).value().second.send(B{});
+    auto s2 = std::move(s).value().next.send(B{});
     ASSERT_TRUE(s2);
     auto c2 = std::move(c).value().recv();
     ASSERT_TRUE(c2);

@@ -57,6 +57,15 @@ struct offered {
     Endpoint endpoint;
 };
 
+// The value of a successful recv: the message and the
+// endpoint in the next protocol state. Structured bindings
+// work: auto [msg, next] = std::move(r).value();
+template <class Msg, class Endpoint>
+struct received {
+    Msg msg;
+    Endpoint next;
+};
+
 namespace detail {
 
 // Transport shape detection (C++17-friendly; the C++20
@@ -491,7 +500,7 @@ public:
         return take_next<detail::next_t<P>>();
     }
 
-    PARLEY_DETAIL_NOINLINE auto recv() && -> result<std::pair<detail::head_msg_t<P>,
+    PARLEY_DETAIL_NOINLINE auto recv() && -> result<received<detail::head_msg_t<P>,
                                        endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
         detail::assert_recv_head<P>();
         detail::assert_message_codec<detail::head_msg_t<P>>();
@@ -509,11 +518,11 @@ public:
                 }
                 return decoded.error_info();
             }
-            return std::pair<
+            return received<
                 detail::head_msg_t<P>,
-                endpoint<detail::next_t<P>, Transport, MaxFrame>>(
+                endpoint<detail::next_t<P>, Transport, MaxFrame>>{
                 std::move(decoded).value(),
-                take_next<detail::next_t<P>>());
+                take_next<detail::next_t<P>>()};
         } else {
             return error::decode_failed;
         }

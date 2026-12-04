@@ -67,9 +67,9 @@ int serve(EP&& ep) {
                                                  Query>) {
                         auto req = std::move(alt.endpoint).recv();
                         if (!req) return req.error_info();
-                        const std::string text = req.value().first.text;
+                        const std::string text = req.value().msg.text;
                         std::printf("server: query '%s'\n", text.c_str());
-                        auto resp = std::move(req).value().second.send(
+                        auto resp = std::move(req).value().next.send(
                             Response{"rows for " + text});
                         if (!resp) return resp.error_info();
                         ++served;
@@ -100,8 +100,8 @@ int main() {
             served = -1;
             return;
         }
-        std::printf("server: auth from %s\n", auth.value().first.user.c_str());
-        auto welcomed = std::move(auth).value().second.send(Welcome{42});
+        std::printf("server: auth from %s\n", auth.value().msg.user.c_str());
+        auto welcomed = std::move(auth).value().next.send(Welcome{42});
         if (!welcomed) {
             served = -2;
             return;
@@ -113,9 +113,9 @@ int main() {
     if (!check(c1.has_value(), "send Auth")) return 1;
     auto c2 = std::move(c1).value().recv();
     if (!check(c2.has_value(), "recv Welcome")) return 1;
-    std::printf("client: welcome, session %u\n", c2.value().first.session);
+    std::printf("client: welcome, session %u\n", c2.value().msg.session);
 
-    auto client_ep = std::move(c2).value().second;
+    auto client_ep = std::move(c2).value().next;
     for (const char* q : {"SELECT 1", "SELECT 2"}) {
         auto sel = std::move(client_ep).select(Query{});
         if (!check(sel.has_value(), "select Query")) return 1;
@@ -123,8 +123,8 @@ int main() {
         if (!check(sent.has_value(), "send Request")) return 1;
         auto resp = std::move(sent).value().recv();
         if (!check(resp.has_value(), "recv Response")) return 1;
-        std::printf("client: response '%s'\n", resp.value().first.rows.c_str());
-        client_ep = std::move(resp).value().second;
+        std::printf("client: response '%s'\n", resp.value().msg.rows.c_str());
+        client_ep = std::move(resp).value().next;
     }
     auto quit = std::move(client_ep).select(Quit{});
     if (!check(quit.has_value(), "select Quit")) return 1;
