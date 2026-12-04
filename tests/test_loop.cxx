@@ -37,6 +37,17 @@ using client_proto = parley::rec<
                                                parley::var<Loop>>>,
               parley::branch<Stop, parley::end>>>;
 
+// Namespace-scope outcome aliases: MSVC under C++20 does
+// not resolve aliases declared in an enclosing lambda
+// scope inside a nested generic lambda's trailing return
+// type.
+using server_ep =
+    parley::endpoint<parley::dual_t<client_proto>, parley::memory_transport>;
+using client_ep =
+    parley::endpoint<client_proto, parley::memory_transport>;
+using server_outcome = parley::loop_outcome<server_ep, std::uint32_t>;
+using client_outcome = parley::loop_outcome<client_ep, std::uint32_t>;
+
 TEST(LoopDriver, TwoHundredThousandIterations) {
     static constexpr std::uint32_t kRounds = 200000;
     auto [client, server] = parley::make_pair<client_proto>();
@@ -45,13 +56,11 @@ TEST(LoopDriver, TwoHundredThousandIterations) {
     parley::error server_error = parley::error::ok;
     std::thread server_thread([server = std::move(server), &served,
                                &server_error]() mutable {
-        using EP = std::decay_t<decltype(server)>;
-        using outcome = parley::loop_outcome<EP, std::uint32_t>;
         auto r = parley::loop(
             std::move(server),
-            [&served](auto&& ep) -> parley::result<outcome> {
+            [&served](auto&& ep) -> parley::result<server_outcome> {
                 return std::move(ep).match(
-                    [&served](auto&& alt) -> parley::result<outcome> {
+                    [&served](auto&& alt) -> parley::result<server_outcome> {
                         using Alt = std::decay_t<decltype(alt)>;
                         if constexpr (std::is_same_v<typename Alt::label,
                                                      More>) {
@@ -73,12 +82,10 @@ TEST(LoopDriver, TwoHundredThousandIterations) {
         if (!r) server_error = r.error();
     });
 
-    using EP = std::decay_t<decltype(client)>;
-    using outcome = parley::loop_outcome<EP, std::uint32_t>;
     std::uint32_t round = 0;
     auto r = parley::loop(
         std::move(client),
-        [&round](auto&& ep) -> parley::result<outcome> {
+        [&round](auto&& ep) -> parley::result<client_outcome> {
             if (round >= kRounds) {
                 auto stop = std::move(ep).select(Stop{});
                 if (!stop) return stop.error_info();
