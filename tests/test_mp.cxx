@@ -386,3 +386,16 @@ TEST(MpHostile, BytesOnWrongChannelAreNotRead) {
     ASSERT_TRUE(a2);
     EXPECT_EQ(a2.value().msg.id, 9u);
 }
+
+TEST(Multiparty, ValueFormRoleArguments) {
+    struct A {};
+    struct B {};
+    using G = parley::global<parley::roles<A, B>,
+                              parley::gmsg<A, B, Request>>;
+    auto [a, b] = parley::make_mp_session<G>();
+    auto sent = std::move(a).send_to(B{}, Request{5});
+    ASSERT_TRUE(sent.has_value());
+    auto got = std::move(b).recv_from(A{});
+    ASSERT_TRUE(got.has_value());
+    EXPECT_EQ(got.value().msg.n, 5u);
+}

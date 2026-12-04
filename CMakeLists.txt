@@ -157,6 +157,9 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(mp_send_after_end
         mp_send_after_end.cxx
         "parley: protocol has ended")
+    parley_compile_fail_test(mp_send_wrong_role_value
+        mp_send_wrong_role_value.cxx
+        "parley: protocol expects send to a different role here")
 endif()
 
 if(PARLEY_FUZZING)

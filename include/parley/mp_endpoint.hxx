@@ -387,6 +387,15 @@ public:
 
     bool alive() const noexcept { return state_.alive(); }
 
+    // Value form: pass a role instance (send_to(Server{}, msg))
+    // so the role is deduced; equivalent to send_to<Server>(msg).
+    template <class To, class Msg>
+    [[nodiscard]] auto send_to(To, Msg&& msg) && -> result<
+        mp_endpoint<G, Role, Transport, MaxFrame, detail::lnext_t<Local>>> {
+        return std::move(*this).template send_to<std::decay_t<To>>(
+            std::forward<Msg>(msg));
+    }
+
     template <class To, class Msg>
     [[nodiscard]] PARLEY_DETAIL_NOINLINE auto send_to(Msg&& msg) && -> result<
         mp_endpoint<G, Role, Transport, MaxFrame, detail::lnext_t<Local>>> {
@@ -432,6 +441,17 @@ public:
             }
         }
         return take_next<detail::lnext_t<Local>>();
+    }
+
+    // Value form: pass a role instance (recv_from(Server{}))
+    // so the role is deduced; equivalent to recv_from<Server>().
+    template <class From>
+    [[nodiscard]] auto recv_from(From) && -> result<received<
+        std::conditional_t<detail::lhead_kind_v<Local> ==
+                               detail::lhead_kind::recv,
+                           detail::lhead_msg_t<Local>, std::monostate>,
+        mp_endpoint<G, Role, Transport, MaxFrame, detail::lnext_t<Local>>>> {
+        return std::move(*this).template recv_from<std::decay_t<From>>();
     }
 
     template <class From>
