@@ -530,4 +530,39 @@ TEST(EnumCodec, HostileInputRejected) {
     EXPECT_EQ(static_cast<std::uint8_t>(out.value()), 99);
 }
 
+TEST(PairCodec, RoundTrips) {
+    using P = std::pair<std::string, std::uint32_t>;
+    EXPECT_EQ(round_trip<P>(P{"key", 9}), (P{"key", 9}));
+
+    using P2 = std::pair<std::vector<std::uint8_t>, std::string>;
+    EXPECT_EQ(round_trip<P2>(P2{{1, 2}, "v"}), (P2{{1, 2}, "v"}));
+}
+
+TEST(PairCodec, FixedSizeWhenBothFixed) {
+    using P = std::pair<std::uint32_t, std::uint16_t>;
+    static_assert(parley::detail::codec_is_fixed_v<P>);
+    static_assert(parley::detail::codec_fixed_size_v<P> == 14);
+    static_assert(!parley::detail::codec_is_fixed_v<
+                  std::pair<std::string, int>>);
+
+    const P in{3, 4};
+    std::uint8_t fixed[14] = {};
+    parley::codec<P>::encode_fixed(in, fixed);
+    const auto bytes = parley::codec<P>::encode(in);
+    EXPECT_TRUE(std::equal(bytes.begin(), bytes.end(), fixed));
+}
+
+TEST(PairCodec, HostileInputRejected) {
+    using P = std::pair<std::string, std::uint32_t>;
+    const auto bytes = parley::codec<P>::encode(P{"key", 9});
+    EXPECT_FALSE(parley::codec<P>::decode(bytes.data(), bytes.size() - 1));
+    auto trailing = bytes;
+    trailing.push_back(0);
+    EXPECT_FALSE(
+        parley::codec<P>::decode(trailing.data(), trailing.size()));
+    auto bad = bytes;
+    bad[0] = 0xff;
+    EXPECT_FALSE(parley::codec<P>::decode(bad.data(), bad.size()));
+}
+
 }  // namespace

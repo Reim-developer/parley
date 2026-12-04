@@ -286,6 +286,29 @@ struct array_fixed<T, N, true> {
 template <class T, std::size_t N>
 struct array_fixed<T, N, false> {};
 
+// Fixed-size members for pair/tuple codecs.
+template <class A, class B, bool Fixed>
+struct pair_fixed;
+
+template <class A, class B>
+struct pair_fixed<A, B, true> {
+    static constexpr std::size_t encoded_size =
+        4 + codec_fixed_size_v<A> + 4 + codec_fixed_size_v<B>;
+
+    static void encode_fixed(const std::pair<A, B>& value,
+                             std::uint8_t* out) {
+        store_le(out, codec_fixed_size_v<A>, 4);
+        codec<A>::encode_fixed(value.first, out + 4);
+        store_le(out + 4 + codec_fixed_size_v<A>,
+                 codec_fixed_size_v<B>, 4);
+        codec<B>::encode_fixed(value.second,
+                               out + 8 + codec_fixed_size_v<A>);
+    }
+};
+
+template <class A, class B>
+struct pair_fixed<A, B, false> {};
+
 // --- built-in codec implementations -------------------------------
 
 template <class T>
@@ -581,6 +604,40 @@ struct codec<std::array<T, N>>
             if (!detail::decode_field_into(data, size, pos, element)) {
                 return error::decode_failed;
             }
+        }
+        if (pos != size) return error::decode_failed;
+        return value;
+    }
+};
+
+// std::pair<A, B>: field(A) followed by field(B).
+// Fixed-size when both element codecs are.
+template <class A, class B>
+struct codec<std::pair<A, B>>
+    : detail::pair_fixed<A, B, detail::codec_is_fixed_v<A> &&
+                                   detail::codec_is_fixed_v<B>> {
+    static void encode_into(const std::pair<A, B>& value,
+                            std::vector<std::uint8_t>& out) {
+        detail::encode_field(value.first, out);
+        detail::encode_field(value.second, out);
+    }
+
+    static std::vector<std::uint8_t> encode(
+        const std::pair<A, B>& value) {
+        std::vector<std::uint8_t> out;
+        encode_into(value, out);
+        return out;
+    }
+
+    static result<std::pair<A, B>> decode(const std::uint8_t* data,
+                                          std::size_t size) {
+        std::pair<A, B> value{};
+        std::size_t pos = 0;
+        if (!detail::decode_field_into(data, size, pos, value.first)) {
+            return error::decode_failed;
+        }
+        if (!detail::decode_field_into(data, size, pos, value.second)) {
+            return error::decode_failed;
         }
         if (pos != size) return error::decode_failed;
         return value;
