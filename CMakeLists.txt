@@ -53,7 +53,9 @@ if(PARLEY_BUILD_TESTS)
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
     if(MSVC)
-        target_compile_options(parley_tests PRIVATE /W4 /WX)
+        # /bigobj: the property-test translation unit exceeds
+        # the default COFF section limit (C1128).
+        target_compile_options(parley_tests PRIVATE /W4 /WX /bigobj)
     else()
         target_compile_options(parley_tests PRIVATE -Wall -Wextra -Werror)
     endif()
