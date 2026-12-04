@@ -44,6 +44,7 @@ if(PARLEY_BUILD_TESTS)
         tests/test_loop.cxx
         tests/test_global.cxx
         tests/test_local.cxx
+        tests/test_projection.cxx
     )
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
@@ -135,6 +136,9 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(unguarded_grec
         unguarded_grec.cxx
         "parley: unguarded recursion in global protocol")
+    parley_compile_fail_test(nonprojectable_choice
+        nonprojectable_choice.cxx
+        "parley: global choice is not projectable")
 endif()
 
 if(PARLEY_BUILD_EXAMPLES)
