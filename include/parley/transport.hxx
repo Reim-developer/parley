@@ -35,7 +35,6 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -101,8 +100,8 @@ result<void> read_exact(Transport& t, std::uint8_t* data, std::size_t size,
 }
 
 template <class Transport>
-result<std::vector<std::uint8_t>> read_frame(Transport& t,
-                                             std::size_t max_frame) {
+result<void> read_frame_into(Transport& t, std::size_t max_frame,
+                             std::vector<std::uint8_t>& out) {
     std::uint8_t header[4];
     if (auto r = read_exact(t, header, 4, true); !r) return r.error_info();
     const std::uint32_t length = load_le32(header);
@@ -110,14 +109,71 @@ result<std::vector<std::uint8_t>> read_frame(Transport& t,
         return error_info{error::frame_too_large, context_u32(max_frame),
                           length};
     }
-    std::vector<std::uint8_t> payload(length);
+    out.resize(length);
     if (length > 0) {
-        if (auto r = read_exact(t, payload.data(), length, false); !r) {
+        if (auto r = read_exact(t, out.data(), length, false); !r) {
             return r.error_info();
         }
     }
+    return {};
+}
+
+template <class Transport>
+result<std::vector<std::uint8_t>> read_frame(Transport& t,
+                                             std::size_t max_frame) {
+    std::vector<std::uint8_t> payload;
+    if (auto r = read_frame_into(t, max_frame, payload); !r) {
+        return r.error_info();
+    }
     return payload;
 }
+
+// Byte queue over a reusable buffer: capacity grows to the
+// high-water mark and is retained, so steady-state push/pop
+// does not allocate.
+struct byte_queue {
+    std::vector<std::uint8_t> buf;
+    std::size_t head = 0;
+    std::size_t tail = 0;
+
+    bool empty() const { return head == tail; }
+    std::size_t size() const { return tail - head; }
+
+    void push(const std::uint8_t* data, std::size_t n) {
+        if (tail + n > buf.size()) {
+            const std::size_t live = size();
+            if (live + n <= buf.size()) {
+                if (live > 0) {
+                    std::memmove(buf.data(), buf.data() + head, live);
+                }
+            } else {
+                std::size_t cap = buf.empty() ? 256 : buf.size() * 2;
+                while (cap < live + n) cap *= 2;
+                std::vector<std::uint8_t> next(cap);
+                if (live > 0) {
+                    std::memcpy(next.data(), buf.data() + head, live);
+                }
+                buf.swap(next);
+            }
+            head = 0;
+            tail = live;
+        }
+        if (n > 0) std::memcpy(buf.data() + tail, data, n);
+        tail += n;
+    }
+
+    std::size_t pop(std::uint8_t* out, std::size_t n) {
+        const std::size_t avail = size();
+        const std::size_t take = n < avail ? n : avail;
+        if (take > 0) std::memcpy(out, buf.data() + head, take);
+        head += take;
+        if (head == tail) {
+            head = 0;
+            tail = 0;
+        }
+        return take;
+    }
+};
 
 }  // namespace detail
 
@@ -146,8 +202,7 @@ public:
         if (!state_) return false;
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            auto& inbox = state_->inbox[1 - side_];
-            inbox.insert(inbox.end(), data, data + size);
+            state_->inbox[1 - side_].push(data, size);
         }
         state_->cv.notify_all();
         return true;
@@ -159,13 +214,7 @@ public:
         state_->cv.wait(lock, [&] {
             return !state_->inbox[side_].empty() || state_->closed[1 - side_];
         });
-        auto& inbox = state_->inbox[side_];
-        const std::size_t n = size < inbox.size() ? size : inbox.size();
-        for (std::size_t i = 0; i < n; ++i) {
-            data[i] = inbox.front();
-            inbox.pop_front();
-        }
-        return n;
+        return state_->inbox[side_].pop(data, size);
     }
 
     void close() {
@@ -181,7 +230,7 @@ private:
     struct state {
         std::mutex mutex;
         std::condition_variable cv;
-        std::deque<std::uint8_t> inbox[2];
+        detail::byte_queue inbox[2];
         bool closed[2] = {false, false};
     };
 

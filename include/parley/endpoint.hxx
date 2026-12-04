@@ -152,22 +152,28 @@ struct offer_maker;
 template <class Variant, class Transport, std::size_t MaxFrame, class B0,
           class... Rest>
 struct offer_maker<Variant, Transport, MaxFrame, B0, Rest...> {
-    static Variant make(std::size_t index, Transport&& t) {
+    static Variant make(std::size_t index, Transport&& t,
+                        std::vector<std::uint8_t>&& encode_buf,
+                        std::vector<std::uint8_t>&& frame_buf) {
         if (index == 0) {
             return Variant{offered<typename B0::label,
                                    endpoint<typename B0::cont, Transport,
                                             MaxFrame>>{
-                endpoint<typename B0::cont, Transport, MaxFrame>(
-                    std::move(t))}};
+                endpoint<typename B0::cont, Transport, MaxFrame>::adopt(
+                    std::move(t), std::move(encode_buf),
+                    std::move(frame_buf))}};
         }
         return offer_maker<Variant, Transport, MaxFrame, Rest...>::make(
-            index - 1, std::move(t));
+            index - 1, std::move(t), std::move(encode_buf),
+            std::move(frame_buf));
     }
 };
 
 template <class Variant, class Transport, std::size_t MaxFrame>
 struct offer_maker<Variant, Transport, MaxFrame> {
-    static Variant make(std::size_t, Transport&&) {
+    static Variant make(std::size_t, Transport&&,
+                        std::vector<std::uint8_t>&&,
+                        std::vector<std::uint8_t>&&) {
         // Unreachable: offer() validates the index first.
         std::abort();
     }
@@ -176,7 +182,9 @@ struct offer_maker<Variant, Transport, MaxFrame> {
 template <class Head, class Transport, std::size_t MaxFrame>
 struct make_offered {
     using variant_type = std::variant<std::monostate>;
-    static variant_type make(std::size_t, Transport&&) {
+    static variant_type make(std::size_t, Transport&&,
+                             std::vector<std::uint8_t>&&,
+                             std::vector<std::uint8_t>&&) {
         // Unreachable: offer() asserts the head is an offer.
         std::abort();
     }
@@ -185,9 +193,12 @@ struct make_offered {
 template <class... B, class Transport, std::size_t MaxFrame>
 struct make_offered<offer<B...>, Transport, MaxFrame> {
     using variant_type = offer_variant_t<offer<B...>, Transport, MaxFrame>;
-    static variant_type make(std::size_t index, Transport&& t) {
+    static variant_type make(std::size_t index, Transport&& t,
+                             std::vector<std::uint8_t>&& encode_buf,
+                             std::vector<std::uint8_t>&& frame_buf) {
         return offer_maker<variant_type, Transport, MaxFrame, B...>::make(
-            index, std::move(t));
+            index, std::move(t), std::move(encode_buf),
+            std::move(frame_buf));
     }
 };
 
@@ -283,7 +294,10 @@ public:
 
     endpoint(endpoint&& other) noexcept(
         std::is_nothrow_move_constructible_v<Transport>)
-        : transport_(std::move(other.transport_)), alive_(other.alive_) {
+        : transport_(std::move(other.transport_)),
+          encode_buf_(std::move(other.encode_buf_)),
+          frame_buf_(std::move(other.frame_buf_)),
+          alive_(other.alive_) {
         other.alive_ = false;
     }
 
@@ -291,10 +305,23 @@ public:
         std::is_nothrow_move_assignable_v<Transport>) {
         if (this != &other) {
             transport_ = std::move(other.transport_);
+            encode_buf_ = std::move(other.encode_buf_);
+            frame_buf_ = std::move(other.frame_buf_);
             alive_ = other.alive_;
             other.alive_ = false;
         }
         return *this;
+    }
+
+    // Constructs an endpoint adopting a transport and the
+    // reusable buffers of a consumed endpoint. Used by the
+    // offer machinery to continue a session in a branch
+    // state without losing buffer capacity.
+    static endpoint adopt(Transport&& transport,
+                          std::vector<std::uint8_t>&& encode_buf,
+                          std::vector<std::uint8_t>&& frame_buf) {
+        return endpoint(std::move(transport), std::move(encode_buf),
+                        std::move(frame_buf));
     }
 
     ~endpoint() = default;
@@ -325,15 +352,25 @@ public:
         // the curated asserts above have fired.
         if constexpr (std::is_same_v<std::decay_t<Msg>,
                                      detail::head_msg_t<P>>) {
-            const auto payload = codec<detail::head_msg_t<P>>::encode(msg);
-            if (auto r = detail::write_frame(transport_, payload.data(),
-                                             payload.size());
-                !r) {
-                return r.error_info();
+            using MsgT = detail::head_msg_t<P>;
+            result<void> written;
+            if constexpr (detail::codec_is_fixed_v<MsgT> &&
+                          detail::codec_fixed_size_v<MsgT> <= 128) {
+                std::uint8_t stack_buf[128];
+                codec<MsgT>::encode_fixed(msg, stack_buf);
+                written = detail::write_frame(
+                    transport_, stack_buf,
+                    detail::codec_fixed_size_v<MsgT>);
+            } else {
+                encode_buf_.clear();
+                detail::encode_into<MsgT>(msg, encode_buf_);
+                written = detail::write_frame(transport_,
+                                              encode_buf_.data(),
+                                              encode_buf_.size());
             }
+            if (!written) return written.error_info();
         }
-        return endpoint<detail::next_t<P>, Transport, MaxFrame>(
-            std::move(transport_));
+        return take_next<detail::next_t<P>>();
     }
 
     auto recv() && -> result<std::pair<detail::head_msg_t<P>,
@@ -341,23 +378,23 @@ public:
         detail::assert_recv_head<P>();
         if (!alive_) return error::invalid_state;
         alive_ = false;
-        auto frame = detail::read_frame(transport_, MaxFrame);
-        if (!frame) return frame.error_info();
+        if (auto r = detail::read_frame_into(transport_, MaxFrame,
+                                             frame_buf_);
+            !r) {
+            return r.error_info();
+        }
         auto decoded = codec<detail::head_msg_t<P>>::decode(
-            frame.value().data(), frame.value().size());
+            frame_buf_.data(), frame_buf_.size());
         if (!decoded) {
             error_info info = decoded.error_info();
             if (info.observed == 0) {
-                info.observed =
-                    detail::context_u32(frame.value().size());
+                info.observed = detail::context_u32(frame_buf_.size());
             }
             return info;
         }
         return std::pair<detail::head_msg_t<P>,
                          endpoint<detail::next_t<P>, Transport, MaxFrame>>(
-            std::move(decoded).value(),
-            endpoint<detail::next_t<P>, Transport, MaxFrame>(
-                std::move(transport_)));
+            std::move(decoded).value(), take_next<detail::next_t<P>>());
     }
 
     // Chooses a branch of a select. The label is a tag type;
@@ -385,30 +422,32 @@ public:
         if (auto r = detail::write_frame(transport_, payload, 4); !r) {
             return r.error_info();
         }
-        return endpoint<detail::branch_cont_t<P, Label>, Transport, MaxFrame>(
-            std::move(transport_));
+        return take_next<detail::branch_cont_t<P, Label>>();
     }
 
     auto offer() && -> result<detail::offer_variant_t<detail::head_t<P>, Transport, MaxFrame>> {
         detail::assert_offer_head<P>();
         if (!alive_) return error::invalid_state;
         alive_ = false;
-        auto frame = detail::read_frame(transport_, MaxFrame);
-        if (!frame) return frame.error_info();
-        if (frame.value().size() != 4) {
-            return error_info{error::protocol_violation, 4,
-                              detail::context_u32(frame.value().size())};
+        if (auto r = detail::read_frame_into(transport_, MaxFrame,
+                                             frame_buf_);
+            !r) {
+            return r.error_info();
         }
-        const std::uint32_t index =
-            detail::load_le32(frame.value().data());
+        if (frame_buf_.size() != 4) {
+            return error_info{error::protocol_violation, 4,
+                              detail::context_u32(frame_buf_.size())};
+        }
+        const std::uint32_t index = detail::load_le32(frame_buf_.data());
         if (index >= detail::branch_count_v<P>) {
             return error_info{
                 error::protocol_violation,
                 detail::context_u32(detail::branch_count_v<P>), index};
         }
         return detail::make_offered<detail::head_t<P>, Transport,
-                                    MaxFrame>::make(index,
-                                                    std::move(transport_));
+                                    MaxFrame>::make(
+            index, std::move(transport_), std::move(encode_buf_),
+            std::move(frame_buf_));
     }
 
     // offer() + visit in one step, with a compile-time check
@@ -450,7 +489,28 @@ public:
     }
 
 private:
+    template <class, class, std::size_t>
+    friend class endpoint;
+
+    // Next-state construction: carries the transport and the
+    // reusable buffers over so steady-state operations do
+    // not allocate.
+    endpoint(Transport&& transport, std::vector<std::uint8_t>&& encode_buf,
+             std::vector<std::uint8_t>&& frame_buf)
+        : transport_(std::move(transport)),
+          encode_buf_(std::move(encode_buf)),
+          frame_buf_(std::move(frame_buf)) {}
+
+    template <class Next>
+    endpoint<Next, Transport, MaxFrame> take_next() {
+        return endpoint<Next, Transport, MaxFrame>(
+            std::move(transport_), std::move(encode_buf_),
+            std::move(frame_buf_));
+    }
+
     Transport transport_;
+    std::vector<std::uint8_t> encode_buf_;
+    std::vector<std::uint8_t> frame_buf_;
     bool alive_ = true;
 };
 

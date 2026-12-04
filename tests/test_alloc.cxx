@@ -1,0 +1,115 @@
+// Steady-state allocation: after warm-up, endpoint
+// operations over memory_transport perform no heap
+// allocation. The endpoint reuses its encode and frame
+// buffers, fixed-size codecs encode to a stack buffer, and
+// the memory transport queues bytes in a reusable ring
+// buffer. Decoding allocates only what the message type
+// itself owns (the string case uses short strings, which
+// stay in small-string storage).
+
+#include <parley/parley.hxx>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <new>
+#include <string>
+
+#include <gtest/gtest.h>
+
+namespace {
+
+std::atomic<std::size_t> g_allocs{0};
+
+}  // namespace
+
+void* operator new(std::size_t n) {
+    g_allocs.fetch_add(1, std::memory_order_relaxed);
+    void* p = std::malloc(n);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+
+struct M {
+    std::uint32_t n;
+};
+struct Loop {};
+
+using fixed_proto =
+    parley::rec<Loop, parley::seq<parley::send<M>, parley::recv<M>,
+                                  parley::var<Loop>>>;
+
+using string_proto =
+    parley::rec<Loop, parley::seq<parley::send<std::string>,
+                                  parley::recv<std::string>,
+                                  parley::var<Loop>>>;
+
+template <class A, class B, class Msg>
+bool round_trips(A a, B b, int rounds, const Msg& m1, const Msg& m2) {
+    for (int i = 0; i < rounds; ++i) {
+        auto a1 = std::move(a).send(m1);
+        if (!a1) return false;
+        auto b1 = std::move(b).recv();
+        if (!b1) return false;
+        auto b2 = std::move(b1).value().second.send(m2);
+        if (!b2) return false;
+        auto a2 = std::move(a1).value().recv();
+        if (!a2) return false;
+        a = std::move(a2).value().second;
+        b = std::move(b2).value();
+    }
+    return true;
+}
+
+TEST(Alloc, FixedSizeRoundTripsDoNotAllocate) {
+    auto [a, b] = parley::make_pair<fixed_proto>();
+    ASSERT_TRUE(round_trips(std::move(a), std::move(b), 100, M{1}, M{2}));
+    auto [c, d] = parley::make_pair<fixed_proto>();
+    ASSERT_TRUE(round_trips(std::move(c), std::move(d), 10, M{1}, M{2}));
+    auto [e, f] = parley::make_pair<fixed_proto>();
+    // Warm the buffers of this pair, then measure.
+    bool ok = false;
+    {
+        auto e1 = std::move(e).send(M{1});
+        auto f1 = std::move(f).recv();
+        auto f2 = std::move(f1).value().second.send(M{2});
+        auto e2 = std::move(e1).value().recv();
+        e = std::move(e2).value().second;
+        f = std::move(f2).value();
+        ok = e2.has_value();
+    }
+    ASSERT_TRUE(ok);
+    g_allocs.store(0, std::memory_order_relaxed);
+    ASSERT_TRUE(round_trips(std::move(e), std::move(f), 1000, M{1}, M{2}));
+    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+}
+
+TEST(Alloc, StringRoundTripsDoNotAllocate) {
+    auto [a, b] = parley::make_pair<string_proto>();
+    ASSERT_TRUE(round_trips(std::move(a), std::move(b), 100,
+                            std::string("ping"), std::string("pong")));
+    auto [c, d] = parley::make_pair<string_proto>();
+    bool ok = false;
+    {
+        auto c1 = std::move(c).send(std::string("ping"));
+        auto d1 = std::move(d).recv();
+        auto d2 = std::move(d1).value().second.send(std::string("pong"));
+        auto c2 = std::move(c1).value().recv();
+        c = std::move(c2).value().second;
+        d = std::move(d2).value();
+        ok = c2.has_value();
+    }
+    ASSERT_TRUE(ok);
+    g_allocs.store(0, std::memory_order_relaxed);
+    ASSERT_TRUE(round_trips(std::move(c), std::move(d), 1000,
+                            std::string("ping"), std::string("pong")));
+    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+}
+
+}  // namespace
