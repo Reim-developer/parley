@@ -39,6 +39,7 @@ if(PARLEY_BUILD_TESTS)
     add_executable(parley_tests
         tests/test_protocol.cxx
         tests/test_endpoint.cxx
+        tests/test_flow.cxx
         tests/test_codec.cxx
         tests/test_errors.cxx
         tests/test_alloc.cxx

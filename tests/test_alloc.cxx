@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <new>
 #include <string>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -143,3 +144,53 @@ TEST(Alloc, StringRoundTripsDoNotAllocate) {
 }
 
 }  // namespace
+
+TEST(Alloc, FlowChainRoundTripsAllocateNothingAfterWarmup) {
+    auto run_client = [](auto&& ep, int rounds) {
+        auto current = std::move(ep);
+        for (int i = 0; i < rounds; ++i) {
+            auto step = parley::flow(std::move(current)).send(M{1}).recv();
+            if (!step) {
+                return parley::result<std::decay_t<decltype(current)>>{
+                    step.error_info()};
+            }
+            current = std::move(step).value().next;
+        }
+        return parley::result<std::decay_t<decltype(current)>>{
+            std::move(current)};
+    };
+    auto run_server = [](auto&& ep, int rounds) {
+        auto current = std::move(ep);
+        for (int i = 0; i < rounds; ++i) {
+            auto step = parley::flow(std::move(current)).recv_then(
+                [](auto&& got) {
+                    return parley::flow(std::move(got.next))
+                        .send(M{got.msg.n + 1})
+                        .done();
+                });
+            if (!step) {
+                return parley::result<std::decay_t<decltype(current)>>{
+                    step.error_info()};
+            }
+            current = std::move(step).value();
+        }
+        return parley::result<std::decay_t<decltype(current)>>{
+            std::move(current)};
+    };
+    auto [c, s] = parley::make_pair<fixed_proto>();
+    std::thread server([s = std::move(s), &run_server]() mutable {
+        auto warmed = run_server(std::move(s), 10);
+        ASSERT_TRUE(warmed.has_value());
+        auto counted = run_server(std::move(warmed).value(), 1000);
+        ASSERT_TRUE(counted.has_value());
+    });
+    auto warmed = run_client(std::move(c), 10);
+    ASSERT_TRUE(warmed.has_value());
+    g_allocs.store(0, std::memory_order_relaxed);
+    auto counted = run_client(std::move(warmed).value(), 1000);
+    server.join();
+    ASSERT_TRUE(counted.has_value());
+#if PARLEY_TEST_ALLOC_COUNTING
+    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#endif
+}
