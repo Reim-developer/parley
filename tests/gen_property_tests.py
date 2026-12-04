@@ -180,7 +180,9 @@ def main():
         )
     for i in range(COUNT):
         out.append(f"""TEST(Property, Protocol{i}) {{
-    auto [left, right] = parley::make_pair<proto_{i}>();
+    auto pair = parley::make_pair<proto_{i}>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;

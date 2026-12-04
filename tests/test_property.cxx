@@ -213,7 +213,9 @@ using proto_49 = parley::send<property_driver::M>;
 static_assert(std::is_same_v<parley::dual_t<parley::dual_t<proto_49>>, proto_49>);
 
 TEST(Property, Protocol0) {
-    auto [left, right] = parley::make_pair<proto_0>();
+    auto pair = parley::make_pair<proto_0>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -231,7 +233,9 @@ TEST(Property, Protocol0) {
 }
 
 TEST(Property, Protocol1) {
-    auto [left, right] = parley::make_pair<proto_1>();
+    auto pair = parley::make_pair<proto_1>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -249,7 +253,9 @@ TEST(Property, Protocol1) {
 }
 
 TEST(Property, Protocol2) {
-    auto [left, right] = parley::make_pair<proto_2>();
+    auto pair = parley::make_pair<proto_2>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -267,7 +273,9 @@ TEST(Property, Protocol2) {
 }
 
 TEST(Property, Protocol3) {
-    auto [left, right] = parley::make_pair<proto_3>();
+    auto pair = parley::make_pair<proto_3>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -285,7 +293,9 @@ TEST(Property, Protocol3) {
 }
 
 TEST(Property, Protocol4) {
-    auto [left, right] = parley::make_pair<proto_4>();
+    auto pair = parley::make_pair<proto_4>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -303,7 +313,9 @@ TEST(Property, Protocol4) {
 }
 
 TEST(Property, Protocol5) {
-    auto [left, right] = parley::make_pair<proto_5>();
+    auto pair = parley::make_pair<proto_5>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -321,7 +333,9 @@ TEST(Property, Protocol5) {
 }
 
 TEST(Property, Protocol6) {
-    auto [left, right] = parley::make_pair<proto_6>();
+    auto pair = parley::make_pair<proto_6>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -339,7 +353,9 @@ TEST(Property, Protocol6) {
 }
 
 TEST(Property, Protocol7) {
-    auto [left, right] = parley::make_pair<proto_7>();
+    auto pair = parley::make_pair<proto_7>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -357,7 +373,9 @@ TEST(Property, Protocol7) {
 }
 
 TEST(Property, Protocol8) {
-    auto [left, right] = parley::make_pair<proto_8>();
+    auto pair = parley::make_pair<proto_8>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -375,7 +393,9 @@ TEST(Property, Protocol8) {
 }
 
 TEST(Property, Protocol9) {
-    auto [left, right] = parley::make_pair<proto_9>();
+    auto pair = parley::make_pair<proto_9>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -393,7 +413,9 @@ TEST(Property, Protocol9) {
 }
 
 TEST(Property, Protocol10) {
-    auto [left, right] = parley::make_pair<proto_10>();
+    auto pair = parley::make_pair<proto_10>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -411,7 +433,9 @@ TEST(Property, Protocol10) {
 }
 
 TEST(Property, Protocol11) {
-    auto [left, right] = parley::make_pair<proto_11>();
+    auto pair = parley::make_pair<proto_11>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -429,7 +453,9 @@ TEST(Property, Protocol11) {
 }
 
 TEST(Property, Protocol12) {
-    auto [left, right] = parley::make_pair<proto_12>();
+    auto pair = parley::make_pair<proto_12>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -447,7 +473,9 @@ TEST(Property, Protocol12) {
 }
 
 TEST(Property, Protocol13) {
-    auto [left, right] = parley::make_pair<proto_13>();
+    auto pair = parley::make_pair<proto_13>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -465,7 +493,9 @@ TEST(Property, Protocol13) {
 }
 
 TEST(Property, Protocol14) {
-    auto [left, right] = parley::make_pair<proto_14>();
+    auto pair = parley::make_pair<proto_14>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -483,7 +513,9 @@ TEST(Property, Protocol14) {
 }
 
 TEST(Property, Protocol15) {
-    auto [left, right] = parley::make_pair<proto_15>();
+    auto pair = parley::make_pair<proto_15>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -501,7 +533,9 @@ TEST(Property, Protocol15) {
 }
 
 TEST(Property, Protocol16) {
-    auto [left, right] = parley::make_pair<proto_16>();
+    auto pair = parley::make_pair<proto_16>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -519,7 +553,9 @@ TEST(Property, Protocol16) {
 }
 
 TEST(Property, Protocol17) {
-    auto [left, right] = parley::make_pair<proto_17>();
+    auto pair = parley::make_pair<proto_17>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -537,7 +573,9 @@ TEST(Property, Protocol17) {
 }
 
 TEST(Property, Protocol18) {
-    auto [left, right] = parley::make_pair<proto_18>();
+    auto pair = parley::make_pair<proto_18>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -555,7 +593,9 @@ TEST(Property, Protocol18) {
 }
 
 TEST(Property, Protocol19) {
-    auto [left, right] = parley::make_pair<proto_19>();
+    auto pair = parley::make_pair<proto_19>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -573,7 +613,9 @@ TEST(Property, Protocol19) {
 }
 
 TEST(Property, Protocol20) {
-    auto [left, right] = parley::make_pair<proto_20>();
+    auto pair = parley::make_pair<proto_20>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -591,7 +633,9 @@ TEST(Property, Protocol20) {
 }
 
 TEST(Property, Protocol21) {
-    auto [left, right] = parley::make_pair<proto_21>();
+    auto pair = parley::make_pair<proto_21>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -609,7 +653,9 @@ TEST(Property, Protocol21) {
 }
 
 TEST(Property, Protocol22) {
-    auto [left, right] = parley::make_pair<proto_22>();
+    auto pair = parley::make_pair<proto_22>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -627,7 +673,9 @@ TEST(Property, Protocol22) {
 }
 
 TEST(Property, Protocol23) {
-    auto [left, right] = parley::make_pair<proto_23>();
+    auto pair = parley::make_pair<proto_23>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -645,7 +693,9 @@ TEST(Property, Protocol23) {
 }
 
 TEST(Property, Protocol24) {
-    auto [left, right] = parley::make_pair<proto_24>();
+    auto pair = parley::make_pair<proto_24>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -663,7 +713,9 @@ TEST(Property, Protocol24) {
 }
 
 TEST(Property, Protocol25) {
-    auto [left, right] = parley::make_pair<proto_25>();
+    auto pair = parley::make_pair<proto_25>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -681,7 +733,9 @@ TEST(Property, Protocol25) {
 }
 
 TEST(Property, Protocol26) {
-    auto [left, right] = parley::make_pair<proto_26>();
+    auto pair = parley::make_pair<proto_26>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -699,7 +753,9 @@ TEST(Property, Protocol26) {
 }
 
 TEST(Property, Protocol27) {
-    auto [left, right] = parley::make_pair<proto_27>();
+    auto pair = parley::make_pair<proto_27>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -717,7 +773,9 @@ TEST(Property, Protocol27) {
 }
 
 TEST(Property, Protocol28) {
-    auto [left, right] = parley::make_pair<proto_28>();
+    auto pair = parley::make_pair<proto_28>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -735,7 +793,9 @@ TEST(Property, Protocol28) {
 }
 
 TEST(Property, Protocol29) {
-    auto [left, right] = parley::make_pair<proto_29>();
+    auto pair = parley::make_pair<proto_29>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -753,7 +813,9 @@ TEST(Property, Protocol29) {
 }
 
 TEST(Property, Protocol30) {
-    auto [left, right] = parley::make_pair<proto_30>();
+    auto pair = parley::make_pair<proto_30>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -771,7 +833,9 @@ TEST(Property, Protocol30) {
 }
 
 TEST(Property, Protocol31) {
-    auto [left, right] = parley::make_pair<proto_31>();
+    auto pair = parley::make_pair<proto_31>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -789,7 +853,9 @@ TEST(Property, Protocol31) {
 }
 
 TEST(Property, Protocol32) {
-    auto [left, right] = parley::make_pair<proto_32>();
+    auto pair = parley::make_pair<proto_32>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -807,7 +873,9 @@ TEST(Property, Protocol32) {
 }
 
 TEST(Property, Protocol33) {
-    auto [left, right] = parley::make_pair<proto_33>();
+    auto pair = parley::make_pair<proto_33>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -825,7 +893,9 @@ TEST(Property, Protocol33) {
 }
 
 TEST(Property, Protocol34) {
-    auto [left, right] = parley::make_pair<proto_34>();
+    auto pair = parley::make_pair<proto_34>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -843,7 +913,9 @@ TEST(Property, Protocol34) {
 }
 
 TEST(Property, Protocol35) {
-    auto [left, right] = parley::make_pair<proto_35>();
+    auto pair = parley::make_pair<proto_35>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -861,7 +933,9 @@ TEST(Property, Protocol35) {
 }
 
 TEST(Property, Protocol36) {
-    auto [left, right] = parley::make_pair<proto_36>();
+    auto pair = parley::make_pair<proto_36>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -879,7 +953,9 @@ TEST(Property, Protocol36) {
 }
 
 TEST(Property, Protocol37) {
-    auto [left, right] = parley::make_pair<proto_37>();
+    auto pair = parley::make_pair<proto_37>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -897,7 +973,9 @@ TEST(Property, Protocol37) {
 }
 
 TEST(Property, Protocol38) {
-    auto [left, right] = parley::make_pair<proto_38>();
+    auto pair = parley::make_pair<proto_38>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -915,7 +993,9 @@ TEST(Property, Protocol38) {
 }
 
 TEST(Property, Protocol39) {
-    auto [left, right] = parley::make_pair<proto_39>();
+    auto pair = parley::make_pair<proto_39>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -933,7 +1013,9 @@ TEST(Property, Protocol39) {
 }
 
 TEST(Property, Protocol40) {
-    auto [left, right] = parley::make_pair<proto_40>();
+    auto pair = parley::make_pair<proto_40>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -951,7 +1033,9 @@ TEST(Property, Protocol40) {
 }
 
 TEST(Property, Protocol41) {
-    auto [left, right] = parley::make_pair<proto_41>();
+    auto pair = parley::make_pair<proto_41>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -969,7 +1053,9 @@ TEST(Property, Protocol41) {
 }
 
 TEST(Property, Protocol42) {
-    auto [left, right] = parley::make_pair<proto_42>();
+    auto pair = parley::make_pair<proto_42>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -987,7 +1073,9 @@ TEST(Property, Protocol42) {
 }
 
 TEST(Property, Protocol43) {
-    auto [left, right] = parley::make_pair<proto_43>();
+    auto pair = parley::make_pair<proto_43>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -1005,7 +1093,9 @@ TEST(Property, Protocol43) {
 }
 
 TEST(Property, Protocol44) {
-    auto [left, right] = parley::make_pair<proto_44>();
+    auto pair = parley::make_pair<proto_44>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -1023,7 +1113,9 @@ TEST(Property, Protocol44) {
 }
 
 TEST(Property, Protocol45) {
-    auto [left, right] = parley::make_pair<proto_45>();
+    auto pair = parley::make_pair<proto_45>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -1041,7 +1133,9 @@ TEST(Property, Protocol45) {
 }
 
 TEST(Property, Protocol46) {
-    auto [left, right] = parley::make_pair<proto_46>();
+    auto pair = parley::make_pair<proto_46>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -1059,7 +1153,9 @@ TEST(Property, Protocol46) {
 }
 
 TEST(Property, Protocol47) {
-    auto [left, right] = parley::make_pair<proto_47>();
+    auto pair = parley::make_pair<proto_47>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -1077,7 +1173,9 @@ TEST(Property, Protocol47) {
 }
 
 TEST(Property, Protocol48) {
-    auto [left, right] = parley::make_pair<proto_48>();
+    auto pair = parley::make_pair<proto_48>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
@@ -1095,7 +1193,9 @@ TEST(Property, Protocol48) {
 }
 
 TEST(Property, Protocol49) {
-    auto [left, right] = parley::make_pair<proto_49>();
+    auto pair = parley::make_pair<proto_49>();
+    auto left = std::move(pair.first);
+    auto right = std::move(pair.second);
     property_driver::state ls;
     property_driver::state rs;
     parley::result<void> lr = parley::error::invalid_state;
