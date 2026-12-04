@@ -17,6 +17,28 @@ parley is pre-1.0. The stability contract for 0.x:
   versions that frame differently cannot talk. Framing
   changes, if ever needed, land only in minor releases and
   are called out in the changelog.
+
+## Protocol evolution
+
+A branch selection travels as the branch's index: its
+position in the order branches are written in the protocol
+type. Branch order is therefore part of the wire format of
+a protocol. Compatible evolution of a deployed protocol is
+append-only:
+
+- New branches are added at the end of a choice. Existing
+  branches keep their positions and indices.
+- Branches are not inserted, removed, or reordered.
+
+A peer running the older protocol that receives a new
+branch index rejects it with `error::protocol_violation`
+(the received index and the branch count are reported in
+the error context), so an append-only extension fails
+cleanly at the choice point instead of desynchronizing
+the stream. The same rule applies to `struct_codec` field
+order and to the field order of composite codecs: fields
+are positional, and compatible evolution appends fields
+only when both peers decode the extended form.
 - C++17 is the baseline and will not be raised in 0.x.
   C++20 features are guarded enhancements only.
 
