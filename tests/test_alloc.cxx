@@ -25,13 +25,14 @@ std::atomic<std::size_t> g_allocs{0};
 }  // namespace
 
 // Counting replaces the global operator new. Under
-// AddressSanitizer the sanitizer owns the allocator, so
-// the replacement is disabled and the tests run their
-// round trips without the count assertion.
-#if defined(__SANITIZE_ADDRESS__)
+// AddressSanitizer or ThreadSanitizer the sanitizer owns
+// the allocator, so the replacement is disabled and the
+// tests run their round trips without the count
+// assertion.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define PARLEY_TEST_ALLOC_COUNTING 0
 #elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
 #define PARLEY_TEST_ALLOC_COUNTING 0
 #else
 #define PARLEY_TEST_ALLOC_COUNTING 1
