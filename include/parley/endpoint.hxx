@@ -41,7 +41,7 @@
 #include <parley/codec.hxx>
 #include <parley/protocol.hxx>
 #include <parley/result.hxx>
-#include <parley/transport.hxx>
+#include <parley/framing.hxx>
 
 namespace parley {
 
@@ -720,29 +720,6 @@ private:
 
     detail::endpoint_state<Transport> state_;
 };
-
-// A connected pair of dual endpoints over memory_transport.
-// make_pair<P>() derives the peer's protocol as dual_t<P>.
-// make_pair<P, Q>() checks explicitly that Q is P's dual.
-template <class P>
-auto make_pair() -> std::pair<endpoint<P, memory_transport>,
-                              endpoint<dual_t<P>, memory_transport>> {
-    auto transports = make_memory_pair();
-    return {endpoint<P, memory_transport>(std::move(transports.first)),
-            endpoint<dual_t<P>, memory_transport>(
-                std::move(transports.second))};
-}
-
-template <class P, class Q>
-auto make_pair() -> std::pair<endpoint<P, memory_transport>,
-                              endpoint<Q, memory_transport>> {
-    static_assert(std::is_same_v<Q, dual_t<P>>,
-                  "parley: endpoints are not duals: the peer protocol "
-                  "must be dual_t<P> (send/recv and select/offer swapped)");
-    auto transports = make_memory_pair();
-    return {endpoint<P, memory_transport>(std::move(transports.first)),
-            endpoint<Q, memory_transport>(std::move(transports.second))};
-}
 
 // Overload set builder for match()/std::visit, mirroring the
 // usual C++17 idiom.

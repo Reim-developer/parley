@@ -14,5 +14,6 @@
 #include <parley/loop.hxx>
 #include <parley/protocol.hxx>
 #include <parley/result.hxx>
-#include <parley/transport.hxx>
+#include <parley/framing.hxx>
+#include <parley/memory_transport.hxx>
 #include <parley/version.hxx>
