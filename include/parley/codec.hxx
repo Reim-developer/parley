@@ -17,10 +17,16 @@
 //   - Arithmetic types (integers, bool, float, double) use a
 //     fixed-width little-endian encoding: the value's bit
 //     pattern in little-endian byte order. This is portable
-//     across architectures and endianness.
+//     across architectures and endianness. long double has
+//     no portable encoding and is rejected.
 //   - std::string and std::vector<std::uint8_t> encode as
 //     their raw bytes; the frame's length prefix delimits
 //     them, so no inner length is stored.
+//   - Composite codecs (struct_codec and the container
+//     codecs) frame every field as a 4-byte little-endian
+//     length prefix followed by the field's payload, so
+//     variable-length fields compose in any position.
+//     Decoders validate every length before reading.
 //   - Other trivially copyable types encode by memcpy of
 //     their object representation. That is NOT portable: it
 //     assumes both peers share endianness, alignment, and
@@ -135,6 +141,95 @@ void encode_into(const T& value, std::vector<std::uint8_t>& out) {
         out.insert(out.end(), bytes.begin(), bytes.end());
     }
 }
+
+// --- field framing --------------------------------------------------
+//
+// Composite codecs frame every field as a 4-byte little-endian
+// length prefix followed by the field's payload. Variable-length
+// fields therefore compose in any position.
+
+template <class T>
+void encode_field(const T& value, std::vector<std::uint8_t>& out) {
+    if constexpr (codec_is_fixed_v<T>) {
+        append_le(out, codec_fixed_size_v<T>, 4);
+        const std::size_t at = out.size();
+        out.resize(at + codec_fixed_size_v<T>);
+        codec<T>::encode_fixed(value, out.data() + at);
+    } else {
+        const std::size_t at = out.size();
+        out.resize(at + 4);
+        encode_into<T>(value, out);
+        store_le(out.data() + at, out.size() - at - 4, 4);
+    }
+}
+
+// Reads one field at `pos`. On success `field` points into `data`,
+// `field_size` is the field length, and `pos` advances past the
+// field. Returns false when the length prefix or the field would
+// run past `size`.
+inline bool read_field(const std::uint8_t* data, std::size_t size,
+                       std::size_t& pos, const std::uint8_t*& field,
+                       std::size_t& field_size) {
+    if (size - pos < 4) return false;
+    const std::uint32_t length =
+        static_cast<std::uint32_t>(read_le(data + pos, 4));
+    pos += 4;
+    if (size - pos < length) return false;
+    field = data + pos;
+    field_size = length;
+    pos += length;
+    return true;
+}
+
+template <class T>
+bool decode_field_into(const std::uint8_t* data, std::size_t size,
+                       std::size_t& pos, T& out) {
+    const std::uint8_t* field = nullptr;
+    std::size_t field_size = 0;
+    if (!read_field(data, size, pos, field, field_size)) return false;
+    auto decoded = codec<T>::decode(field, field_size);
+    if (!decoded) return false;
+    out = std::move(decoded).value();
+    return true;
+}
+
+template <class M>
+struct member_type;
+
+template <class C, class F>
+struct member_type<F C::*> {
+    using type = F;
+};
+
+template <class M>
+using member_type_t = typename member_type<M>::type;
+
+// Fixed-size members for struct_codec when every field codec is
+// fixed-size.
+template <class T, bool AllFixed, auto... Fields>
+struct struct_fixed;
+
+template <class T, auto... Fields>
+struct struct_fixed<T, true, Fields...> {
+    static constexpr std::size_t encoded_size =
+        ((4 + codec_fixed_size_v<member_type_t<decltype(Fields)>>) + ... +
+         std::size_t{0});
+
+    static void encode_fixed(const T& value, std::uint8_t* out) {
+        std::size_t at = 0;
+        auto one = [&](auto field) {
+            using F = member_type_t<decltype(field)>;
+            store_le(out + at, codec_fixed_size_v<F>, 4);
+            at += 4;
+            codec<F>::encode_fixed(value.*field, out + at);
+            at += codec_fixed_size_v<F>;
+        };
+        (one(Fields), ...);
+    }
+};
+
+template <class T, auto... Fields>
+struct struct_fixed<T, false, Fields...> {};
 
 // --- built-in codec implementations -------------------------------
 
@@ -268,6 +363,50 @@ struct codec<std::vector<std::uint8_t>> {
     static result<std::vector<std::uint8_t>> decode(
         const std::uint8_t* data, std::size_t size) {
         return std::vector<std::uint8_t>(data, data + size);
+    }
+};
+
+// A codec for a struct, generated from member pointers:
+//
+//     template <>
+//     struct parley::codec<Auth>
+//         : parley::struct_codec<Auth, &Auth::user> {};
+//
+// Each field is framed as a 4-byte little-endian length prefix
+// followed by the field's payload, in the order listed. Fields
+// must have codecs; T must be default-constructible and its
+// fields assignable. When every field codec is fixed-size, the
+// struct codec is fixed-size as well. Decoding requires the
+// input to be consumed exactly.
+template <class T, auto... Fields>
+struct struct_codec
+    : detail::struct_fixed<
+          T,
+          (detail::codec_is_fixed_v<
+               detail::member_type_t<decltype(Fields)>> &&
+           ...),
+          Fields...> {
+    static void encode_into(const T& value,
+                            std::vector<std::uint8_t>& out) {
+        (detail::encode_field(value.*Fields, out), ...);
+    }
+
+    static std::vector<std::uint8_t> encode(const T& value) {
+        std::vector<std::uint8_t> out;
+        encode_into(value, out);
+        return out;
+    }
+
+    static result<T> decode(const std::uint8_t* data, std::size_t size) {
+        T value{};
+        std::size_t pos = 0;
+        // Referenced for the empty-field case.
+        static_cast<void>(data);
+        const bool ok =
+            (detail::decode_field_into(data, size, pos, value.*Fields) &&
+             ...);
+        if (!ok || pos != size) return error::decode_failed;
+        return value;
     }
 };
 

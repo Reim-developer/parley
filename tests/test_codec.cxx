@@ -170,4 +170,113 @@ TEST(Result, ValueAndErrorAccess) {
     EXPECT_EQ(parley::to_string(bad.error()), std::string("decode_failed"));
 }
 
+struct TwoStrings {
+    std::string first;
+    std::string second;
+    std::uint32_t n = 0;
+    bool operator==(const TwoStrings& o) const {
+        return first == o.first && second == o.second && n == o.n;
+    }
+};
+
+struct FixedPair {
+    std::uint32_t a = 0;
+    std::uint16_t b = 0;
+    bool operator==(const FixedPair& o) const {
+        return a == o.a && b == o.b;
+    }
+};
+
+struct Empty {};
+
+}  // namespace
+
+template <>
+struct parley::codec<TwoStrings>
+    : parley::struct_codec<TwoStrings, &TwoStrings::first,
+                           &TwoStrings::second, &TwoStrings::n> {};
+
+template <>
+struct parley::codec<FixedPair>
+    : parley::struct_codec<FixedPair, &FixedPair::a, &FixedPair::b> {};
+
+template <>
+struct parley::codec<Empty> : parley::struct_codec<Empty> {};
+
+namespace {
+
+TEST(StructCodec, TwoVariableLengthFieldsRoundTrip) {
+    const TwoStrings in{"alpha", "beta gamma", 7};
+    const auto bytes = parley::codec<TwoStrings>::encode(in);
+    const auto out =
+        parley::codec<TwoStrings>::decode(bytes.data(), bytes.size());
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(out.value(), in);
+
+    const TwoStrings empty{"", "", 0};
+    const auto ebytes = parley::codec<TwoStrings>::encode(empty);
+    const auto eout =
+        parley::codec<TwoStrings>::decode(ebytes.data(), ebytes.size());
+    ASSERT_TRUE(eout.has_value());
+    EXPECT_EQ(eout.value(), empty);
+}
+
+TEST(StructCodec, HostileInputRejected) {
+    const TwoStrings in{"alpha", "beta", 7};
+    const auto bytes = parley::codec<TwoStrings>::encode(in);
+
+    // Truncated inside the second field.
+    const auto truncated = parley::codec<TwoStrings>::decode(
+        bytes.data(), bytes.size() - 1);
+    EXPECT_FALSE(truncated.has_value());
+    EXPECT_EQ(truncated.error(), parley::error::decode_failed);
+
+    // First field length claims more than remains.
+    auto oversized = bytes;
+    oversized[0] = 0xff;
+    oversized[1] = 0xff;
+    const auto over =
+        parley::codec<TwoStrings>::decode(oversized.data(), oversized.size());
+    EXPECT_FALSE(over.has_value());
+
+    // Trailing byte after the last field.
+    auto trailing = bytes;
+    trailing.push_back(0);
+    const auto trail =
+        parley::codec<TwoStrings>::decode(trailing.data(), trailing.size());
+    EXPECT_FALSE(trail.has_value());
+
+    // Empty input for a non-empty struct.
+    const auto none = parley::codec<TwoStrings>::decode(bytes.data(), 0);
+    EXPECT_FALSE(none.has_value());
+}
+
+TEST(StructCodec, FixedSizeWhenAllFieldsFixed) {
+    static_assert(parley::detail::codec_is_fixed_v<FixedPair>);
+    // Two framed fields: (4 + 4) + (4 + 2).
+    static_assert(parley::detail::codec_fixed_size_v<FixedPair> == 14);
+    static_assert(!parley::detail::codec_is_fixed_v<TwoStrings>);
+
+    const FixedPair in{0x01020304u, 0x0506u};
+    std::uint8_t fixed[14] = {};
+    parley::codec<FixedPair>::encode_fixed(in, fixed);
+    const auto bytes = parley::codec<FixedPair>::encode(in);
+    ASSERT_EQ(bytes.size(), 14u);
+    EXPECT_TRUE(std::equal(bytes.begin(), bytes.end(), fixed));
+
+    const auto out = parley::codec<FixedPair>::decode(fixed, 14);
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(out.value(), in);
+}
+
+TEST(StructCodec, EmptyStructRoundTrips) {
+    const auto bytes = parley::codec<Empty>::encode(Empty{});
+    EXPECT_TRUE(bytes.empty());
+    const auto out = parley::codec<Empty>::decode(bytes.data(), 0);
+    EXPECT_TRUE(out.has_value());
+    const std::uint8_t one = 0;
+    const auto bad = parley::codec<Empty>::decode(&one, 1);
+    EXPECT_FALSE(bad.has_value());
+}
+
 }  // namespace

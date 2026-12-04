@@ -25,49 +25,17 @@ struct Reason { std::string text; };
 }  // namespace
 
 template <>
-struct parley::codec<FileOffer> {
-    static std::vector<std::uint8_t> encode(const FileOffer& f) {
-        auto out = parley::codec<std::uint32_t>::encode(f.size);
-        const auto name = parley::codec<std::string>::encode(f.name);
-        out.insert(out.end(), name.begin(), name.end());
-        return out;
-    }
-    static parley::result<FileOffer> decode(const std::uint8_t* d,
-                                            std::size_t n) {
-        if (n < 4) return parley::error::decode_failed;
-        auto size = parley::codec<std::uint32_t>::decode(d, 4);
-        if (!size) return size.error();
-        auto name = parley::codec<std::string>::decode(d + 4, n - 4);
-        if (!name) return name.error();
-        return FileOffer{std::move(name).value(), std::move(size).value()};
-    }
-};
+struct parley::codec<FileOffer>
+    : parley::struct_codec<FileOffer, &FileOffer::name,
+                           &FileOffer::size> {};
 
 template <>
-struct parley::codec<FileChunk> {
-    static std::vector<std::uint8_t> encode(const FileChunk& c) {
-        return parley::codec<std::string>::encode(c.bytes);
-    }
-    static parley::result<FileChunk> decode(const std::uint8_t* d,
-                                            std::size_t n) {
-        auto s = parley::codec<std::string>::decode(d, n);
-        if (!s) return s.error();
-        return FileChunk{std::move(s).value()};
-    }
-};
+struct parley::codec<FileChunk>
+    : parley::struct_codec<FileChunk, &FileChunk::bytes> {};
 
 template <>
-struct parley::codec<Reason> {
-    static std::vector<std::uint8_t> encode(const Reason& r) {
-        return parley::codec<std::string>::encode(r.text);
-    }
-    static parley::result<Reason> decode(const std::uint8_t* d,
-                                         std::size_t n) {
-        auto s = parley::codec<std::string>::decode(d, n);
-        if (!s) return s.error();
-        return Reason{std::move(s).value()};
-    }
-};
+struct parley::codec<Reason>
+    : parley::struct_codec<Reason, &Reason::text> {};
 
 namespace {
 

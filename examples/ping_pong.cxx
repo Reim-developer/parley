@@ -14,6 +14,16 @@ struct Loop {};
 struct Ping { std::uint32_t n; };
 struct Pong { std::uint32_t n; };
 
+}  // namespace
+
+template <>
+struct parley::codec<Ping> : parley::struct_codec<Ping, &Ping::n> {};
+
+template <>
+struct parley::codec<Pong> : parley::struct_codec<Pong, &Pong::n> {};
+
+namespace {
+
 using ping_pong = parley::rec<
     Loop, parley::send<Ping, parley::recv<Pong, parley::var<Loop>>>>;
 

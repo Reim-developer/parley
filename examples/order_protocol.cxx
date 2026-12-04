@@ -24,36 +24,17 @@ struct RejectReason { std::string text; };
 }  // namespace
 
 template <>
-struct parley::codec<NewOrder> {
-    static std::vector<std::uint8_t> encode(const NewOrder& o) {
-        auto out = parley::codec<std::uint32_t>::encode(o.qty);
-        const auto sym = parley::codec<std::string>::encode(o.symbol);
-        out.insert(out.end(), sym.begin(), sym.end());
-        return out;
-    }
-    static parley::result<NewOrder> decode(const std::uint8_t* d,
-                                           std::size_t n) {
-        if (n < 4) return parley::error::decode_failed;
-        auto qty = parley::codec<std::uint32_t>::decode(d, 4);
-        if (!qty) return qty.error();
-        auto sym = parley::codec<std::string>::decode(d + 4, n - 4);
-        if (!sym) return sym.error();
-        return NewOrder{std::move(sym).value(), std::move(qty).value()};
-    }
-};
+struct parley::codec<NewOrder>
+    : parley::struct_codec<NewOrder, &NewOrder::symbol,
+                           &NewOrder::qty> {};
 
 template <>
-struct parley::codec<RejectReason> {
-    static std::vector<std::uint8_t> encode(const RejectReason& r) {
-        return parley::codec<std::string>::encode(r.text);
-    }
-    static parley::result<RejectReason> decode(const std::uint8_t* d,
-                                               std::size_t n) {
-        auto s = parley::codec<std::string>::decode(d, n);
-        if (!s) return s.error();
-        return RejectReason{std::move(s).value()};
-    }
-};
+struct parley::codec<Fill>
+    : parley::struct_codec<Fill, &Fill::qty, &Fill::price_cents> {};
+
+template <>
+struct parley::codec<RejectReason>
+    : parley::struct_codec<RejectReason, &RejectReason::text> {};
 
 namespace {
 
