@@ -43,6 +43,7 @@ if(PARLEY_BUILD_TESTS)
         tests/test_alloc.cxx
         tests/test_loop.cxx
         tests/test_global.cxx
+        tests/test_local.cxx
     )
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
