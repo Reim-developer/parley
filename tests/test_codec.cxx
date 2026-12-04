@@ -505,4 +505,29 @@ TEST(ArrayCodec, HostileInputRejected) {
     EXPECT_FALSE(parley::codec<A>::decode(bad.data(), bad.size()));
 }
 
+enum class Color : std::uint8_t { red = 1, green = 2, blue = 3 };
+enum class Big : std::int32_t { neg = -5, zero = 0, pos = 7 };
+enum Plain { plain_a = 3, plain_b = 4 };
+
+TEST(EnumCodec, RoundTrips) {
+    EXPECT_EQ(round_trip<Color>(Color::green), Color::green);
+    EXPECT_EQ(round_trip<Big>(Big::neg), Big::neg);
+    EXPECT_EQ(round_trip<Plain>(plain_b), plain_b);
+    static_assert(parley::detail::codec_is_fixed_v<Color>);
+    static_assert(parley::detail::codec_fixed_size_v<Color> == 1);
+    static_assert(parley::detail::codec_fixed_size_v<Big> == 4);
+}
+
+TEST(EnumCodec, HostileInputRejected) {
+    const std::uint8_t two[2] = {1, 0};
+    EXPECT_FALSE(parley::codec<Color>::decode(two, 2));
+    EXPECT_FALSE(parley::codec<Color>::decode(two, 0));
+    // An unnamed underlying value decodes (documented):
+    // validity is the caller's check.
+    const std::uint8_t unnamed[1] = {99};
+    const auto out = parley::codec<Color>::decode(unnamed, 1);
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(static_cast<std::uint8_t>(out.value()), 99);
+}
+
 }  // namespace

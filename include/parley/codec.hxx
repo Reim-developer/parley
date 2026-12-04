@@ -384,6 +384,41 @@ struct memcpy_codec {
     }
 };
 
+// Enumerations encode as their underlying type. Decoding
+// accepts any underlying value: enumerator validity is not
+// portably checkable in C++17, so a value outside the
+// enumerator set decodes to an unnamed enumerator value.
+// Validate after decoding when the peer is untrusted and
+// the value drives a switch.
+template <class T>
+struct codec<T, std::enable_if_t<std::is_enum_v<T>>> {
+    using underlying = std::underlying_type_t<T>;
+
+    static constexpr std::size_t encoded_size = sizeof(underlying);
+
+    static void encode_fixed(const T& value, std::uint8_t* out) {
+        codec<underlying>::encode_fixed(
+            static_cast<underlying>(value), out);
+    }
+
+    static void encode_into(const T& value,
+                            std::vector<std::uint8_t>& out) {
+        codec<underlying>::encode_into(
+            static_cast<underlying>(value), out);
+    }
+
+    static std::vector<std::uint8_t> encode(const T& value) {
+        return codec<underlying>::encode(
+            static_cast<underlying>(value));
+    }
+
+    static result<T> decode(const std::uint8_t* data, std::size_t size) {
+        auto inner = codec<underlying>::decode(data, size);
+        if (!inner) return inner.error_info();
+        return static_cast<T>(inner.value());
+    }
+};
+
 // long double is excluded from the arithmetic codec: the x87
 // 80-bit format carries indeterminate padding bits, so no portable
 // encoding exists. It is rejected at send/recv with a curated
