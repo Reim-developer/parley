@@ -47,6 +47,7 @@ if(PARLEY_BUILD_TESTS)
         tests/test_local.cxx
         tests/test_projection.cxx
         tests/test_mp.cxx
+        tests/test_property.cxx
     )
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
