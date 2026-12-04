@@ -154,7 +154,7 @@ struct send_index_to_all<Transport, Roles, roles<Rs...>> {
                             std::uint32_t index) {
         result<void> r;
         bool ok = true;
-        auto one = [&](auto role_tag) {
+        [[maybe_unused]] auto one = [&](auto role_tag) {
             using R = typename decltype(role_tag)::type;
             if (!ok) return;
             r = mp_core_send_index(state, role_index_v<R, Roles>, index);
@@ -436,7 +436,9 @@ public:
 
     template <class From>
     [[nodiscard]] PARLEY_DETAIL_NOINLINE auto recv_from() && -> result<received<
-        detail::lhead_msg_t<Local>,
+        std::conditional_t<detail::lhead_kind_v<Local> ==
+                               detail::lhead_kind::recv,
+                           detail::lhead_msg_t<Local>, std::monostate>,
         mp_endpoint<G, Role, Transport, MaxFrame, detail::lnext_t<Local>>>> {
         detail::assert_lrecv_head<Local>();
         static_assert(
@@ -459,9 +461,13 @@ public:
                 }
                 return decoded.error_info();
             }
-            return received<detail::lhead_msg_t<Local>,
-                            mp_endpoint<G, Role, Transport, MaxFrame,
-                                        detail::lnext_t<Local>>>{
+            return received<
+                std::conditional_t<detail::lhead_kind_v<Local> ==
+                                       detail::lhead_kind::recv,
+                                   detail::lhead_msg_t<Local>,
+                                   std::monostate>,
+                mp_endpoint<G, Role, Transport, MaxFrame,
+                            detail::lnext_t<Local>>>{
                 std::move(decoded).value(),
                 take_next<detail::lnext_t<Local>>()};
         } else {

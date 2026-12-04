@@ -569,8 +569,10 @@ public:
         return take_next<detail::next_t<P>>();
     }
 
-    [[nodiscard]] PARLEY_DETAIL_NOINLINE auto recv() && -> result<received<detail::head_msg_t<P>,
-                                       endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
+    [[nodiscard]] PARLEY_DETAIL_NOINLINE auto recv() && -> result<received<
+        std::conditional_t<detail::head_kind_v<P> == detail::head_kind::recv,
+                           detail::head_msg_t<P>, std::monostate>,
+        endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
         detail::assert_recv_head<P>();
         detail::assert_message_codec<detail::head_msg_t<P>>();
         if (!state_.alive) return error::invalid_state;
@@ -588,7 +590,9 @@ public:
                 return decoded.error_info();
             }
             return received<
-                detail::head_msg_t<P>,
+                std::conditional_t<detail::head_kind_v<P> ==
+                                       detail::head_kind::recv,
+                                   detail::head_msg_t<P>, std::monostate>,
                 endpoint<detail::next_t<P>, Transport, MaxFrame>>{
                 std::move(decoded).value(),
                 take_next<detail::next_t<P>>()};
