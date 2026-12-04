@@ -38,7 +38,7 @@ using client_proto = parley::rec<
               parley::branch<Stop, parley::end>>>;
 
 TEST(LoopDriver, TwoHundredThousandIterations) {
-    constexpr std::uint32_t kRounds = 200000;
+    static constexpr std::uint32_t kRounds = 200000;
     auto [client, server] = parley::make_pair<client_proto>();
 
     std::uint32_t served = 0;
