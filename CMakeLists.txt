@@ -161,6 +161,9 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(mp_send_wrong_role_value
         mp_send_wrong_role_value.cxx
         "parley: protocol expects send to a different role here")
+    parley_compile_fail_test(loop_outcome_conflict
+        loop_outcome_conflict.cxx
+        "parley: loop outcome handlers disagree on the loop result type")
 endif()
 
 if(PARLEY_FUZZING)

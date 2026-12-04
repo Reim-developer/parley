@@ -33,81 +33,10 @@
 #include <utility>
 #include <variant>
 
+#include <parley/outcome.hxx>
 #include <parley/result.hxx>
 
 namespace parley {
-
-// Returned by again(): continue the loop with this endpoint.
-template <class EP>
-struct again_outcome {
-    EP endpoint;
-};
-
-// Returned by done(): exit the loop with this value.
-template <class R>
-struct done_outcome {
-    R value;
-};
-
-template <>
-struct done_outcome<void> {};
-
-template <class EP>
-again_outcome<std::decay_t<EP>> again(EP&& ep) {
-    return again_outcome<std::decay_t<EP>>{std::forward<EP>(ep)};
-}
-
-template <class R>
-done_outcome<std::decay_t<R>> done(R&& value) {
-    return done_outcome<std::decay_t<R>>{std::forward<R>(value)};
-}
-
-inline done_outcome<void> done() { return {}; }
-
-// The unified return type of a loop body: either the loop
-// endpoint (again) or the exit value (done).
-template <class EP, class R>
-class loop_outcome {
-public:
-    using endpoint_type = EP;
-    using result_type = R;
-
-    loop_outcome(again_outcome<EP>&& a)
-        : state_(std::in_place_index<0>, std::move(a.endpoint)) {}
-
-    loop_outcome(done_outcome<R>&& d)
-        : state_(std::in_place_index<1>, stored_from(std::move(d))) {}
-
-    bool is_done() const noexcept { return state_.index() == 1; }
-
-    // Precondition: !is_done().
-    EP endpoint() && {
-        return std::move(std::get<0>(state_));
-    }
-
-    // Precondition: is_done().
-    R value() && {
-        if constexpr (std::is_void_v<R>) {
-            return;
-        } else {
-            return std::move(std::get<1>(state_));
-        }
-    }
-
-private:
-    using stored = std::conditional_t<std::is_void_v<R>, std::monostate, R>;
-
-    static stored stored_from(done_outcome<R>&& d) {
-        if constexpr (std::is_void_v<R>) {
-            (void)d;
-            return std::monostate{};
-        } else {
-            return std::move(d.value);
-        }
-    }
-
-    std::variant<EP, stored> state_;
-};
 
 namespace detail {
 
@@ -156,6 +85,28 @@ auto loop(EP&& ep, Body&& body)
         }
         current = std::move(o).endpoint();
     }
+}
+
+// Wraps a loop body lambda so it needs no trailing return
+// type: body<R>([](auto&& ep) { ... }) deduces the
+// endpoint type and converts again(...), done(...), error,
+// and result<loop_outcome<EP, R>> returns to the loop's
+// result<loop_outcome<EP, R>>.
+template <class R, class F>
+struct loop_body {
+    F f;
+
+    template <class EP>
+    auto operator()(EP&& ep)
+        -> result<loop_outcome<std::decay_t<EP>, R>> {
+        return detail::to_loop_result<std::decay_t<EP>, R>(
+            f(std::forward<EP>(ep)));
+    }
+};
+
+template <class R, class F>
+loop_body<R, std::decay_t<F>> body(F&& f) {
+    return loop_body<R, std::decay_t<F>>{std::forward<F>(f)};
 }
 
 }  // namespace parley

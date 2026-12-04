@@ -179,6 +179,20 @@ public:
         return Chain{result<EP>{std::move(std::get<1>(state_))}};
     }
 
+    // Maps the value; retryable and failed steps pass
+    // through unchanged.
+    template <class F>
+    auto transform(F&& fn) && {
+        using U = std::decay_t<std::invoke_result_t<F&, T&&>>;
+        using step_t = flow_step<EP, U, Chain>;
+        if (retryable()) {
+            return step_t{detail::retry_tag{},
+                          std::move(std::get<1>(state_))};
+        }
+        if (!has_value()) return step_t{error_info()};
+        return step_t{fn(std::move(std::get<0>(state_)))};
+    }
+
     ::parley::error error() const noexcept {
         return state_.index() == 2 ? std::get<2>(state_).code
                                     : ::parley::error::would_block;
@@ -287,6 +301,13 @@ public:
 private:
     result<EP> state_;
 };
+
+namespace detail {
+
+template <class EP, class T, class Chain>
+struct is_flow_step<flow_step<EP, T, Chain>> : std::true_type {};
+
+}  // namespace detail
 
 template <class EP>
 [[nodiscard]] flow_chain<std::decay_t<EP>> flow(EP&& ep) {

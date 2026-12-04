@@ -152,3 +152,120 @@ TEST(LoopDriver, DoneVoid) {
 }
 
 }  // namespace
+
+TEST(LoopDriver, BodyWrapperNeedsNoTrailingReturnType) {
+    auto [client, server] = parley::make_pair<client_proto>();
+    std::thread server_thread([server = std::move(server)]() mutable {
+        auto r = parley::loop(
+            std::move(server),
+            parley::body<std::uint32_t>([](auto&& ep) {
+                return std::move(ep).match(
+                    parley::handler<More>([](auto&& e) {
+                        return parley::flow(std::move(e))
+                            .recv_then([](auto&& got) {
+                                return parley::flow(std::move(got.next))
+                                    .send(Pong{got.msg.n + 1})
+                                    .done();
+                            })
+                            .transform([](auto&& next) {
+                                return parley::again(std::move(next));
+                            });
+                    }),
+                    parley::handler<Stop>([](auto&&) {
+                        return parley::done(std::uint32_t{7});
+                    }));
+            }));
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(r.value(), 7u);
+    });
+    auto step = parley::flow(std::move(client))
+                    .select(More{})
+                    .send(Ping{41})
+                    .recv();
+    ASSERT_TRUE(step.has_value());
+    auto got = std::move(step).value();
+    EXPECT_EQ(got.msg.n, 42u);
+    auto end = parley::flow(std::move(got.next)).select(Stop{}).done();
+    EXPECT_TRUE(end.has_value());
+    server_thread.join();
+}
+
+TEST(LoopDriver, GenericLambdaHandlersUnifyLoopOutcomes) {
+    auto [client, server] = parley::make_pair<client_proto>();
+    std::thread server_thread([server = std::move(server)]() mutable {
+        auto r = parley::loop(
+            std::move(server),
+            parley::body<std::uint32_t>([](auto&& ep) {
+                return std::move(ep).match([](auto&& alt) {
+                    using Alt = std::decay_t<decltype(alt)>;
+                    if constexpr (std::is_same_v<typename Alt::label,
+                                                 More>) {
+                        return parley::flow(std::move(alt.endpoint))
+                            .recv_then([](auto&& got) {
+                                return parley::flow(std::move(got.next))
+                                    .send(Pong{got.msg.n + 1})
+                                    .done();
+                            })
+                            .transform([](auto&& next) {
+                                return parley::again(std::move(next));
+                            });
+                    } else {
+                        return parley::done(std::uint32_t{3});
+                    }
+                });
+            }));
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(r.value(), 3u);
+    });
+    auto step = parley::flow(std::move(client))
+                    .select(More{})
+                    .send(Ping{1})
+                    .recv();
+    ASSERT_TRUE(step.has_value());
+    auto got = std::move(step).value();
+    auto end = parley::flow(std::move(got.next)).select(Stop{}).done();
+    EXPECT_TRUE(end.has_value());
+    server_thread.join();
+}
+
+TEST(LoopDriver, BodyWrapperTwoHundredThousandIterations) {
+    static constexpr std::uint32_t kRounds = 200000;
+    auto [client, server] = parley::make_pair<client_proto>();
+    std::thread server_thread([server = std::move(server)]() mutable {
+        std::uint32_t served = 0;
+        auto r = parley::loop(
+            std::move(server),
+            parley::body<std::uint32_t>([&served](auto&& ep) {
+                return std::move(ep).match(
+                    parley::handler<More>([&served](auto&& e) {
+                        ++served;
+                        return parley::flow(std::move(e))
+                            .recv_then([](auto&& got) {
+                                return parley::flow(std::move(got.next))
+                                    .send(Pong{got.msg.n})
+                                    .done();
+                            })
+                            .transform([](auto&& next) {
+                                return parley::again(std::move(next));
+                            });
+                    }),
+                    parley::handler<Stop>([&served](auto&&) {
+                        return parley::done(served);
+                    }));
+            }));
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(r.value(), kRounds);
+    });
+    auto current = std::move(client);
+    for (std::uint32_t i = 0; i < kRounds; ++i) {
+        auto step = parley::flow(std::move(current))
+                        .select(More{})
+                        .send(Ping{i})
+                        .recv();
+        ASSERT_TRUE(step.has_value());
+        current = std::move(step).value().next;
+    }
+    auto end = parley::flow(std::move(current)).select(Stop{}).done();
+    EXPECT_TRUE(end.has_value());
+    server_thread.join();
+}
