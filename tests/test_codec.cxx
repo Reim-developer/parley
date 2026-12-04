@@ -76,7 +76,15 @@ struct Point {
     std::int32_t y;
 };
 
-TEST(Codec, TriviallyCopyableUsesObjectRepresentation) {
+}  // namespace
+
+template <>
+struct parley::codec<Point>
+    : parley::struct_codec<Point, &Point::x, &Point::y> {};
+
+namespace {
+
+TEST(Codec, StructPointRoundTrips) {
     const Point p = round_trip<Point>(Point{3, -4});
     EXPECT_EQ(p.x, 3);
     EXPECT_EQ(p.y, -4);
@@ -84,6 +92,31 @@ TEST(Codec, TriviallyCopyableUsesObjectRepresentation) {
     auto decoded = parley::codec<Point>::decode(short_buf, 3);
     ASSERT_FALSE(decoded);
     EXPECT_EQ(decoded.error(), parley::error::decode_failed);
+}
+
+struct Raw {
+    std::uint32_t a;
+    std::uint16_t b;
+};
+
+}  // namespace
+
+template <>
+struct parley::codec<Raw> : parley::memcpy_codec<Raw> {};
+
+namespace {
+
+TEST(Codec, MemcpyOptInRoundTrips) {
+    const Raw in{0x01020304u, 0x0506u};
+    const auto bytes = parley::codec<Raw>::encode(in);
+    EXPECT_EQ(bytes.size(), sizeof(Raw));
+    const auto out = parley::codec<Raw>::decode(bytes.data(), bytes.size());
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(out.value().a, in.a);
+    EXPECT_EQ(out.value().b, in.b);
+    const auto short_out =
+        parley::codec<Raw>::decode(bytes.data(), bytes.size() - 1);
+    EXPECT_FALSE(short_out.has_value());
 }
 
 struct Custom {
@@ -149,8 +182,8 @@ TEST(Codec, FixedSizeTraits) {
     static_assert(parley::detail::codec_is_fixed_v<double>);
     static_assert(parley::detail::codec_fixed_size_v<double> == 8);
     static_assert(parley::detail::codec_is_fixed_v<Point>);
-    static_assert(parley::detail::codec_fixed_size_v<Point> ==
-                  sizeof(Point));
+    // Two framed int32 fields: (4 + 4) + (4 + 4).
+    static_assert(parley::detail::codec_fixed_size_v<Point> == 16);
     static_assert(!parley::detail::codec_is_fixed_v<std::string>);
     static_assert(!parley::detail::codec_is_fixed_v<Custom>);
 

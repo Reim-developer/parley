@@ -14,6 +14,16 @@ namespace {
 struct A {};
 struct B {};
 struct Loop {};
+
+}  // namespace
+
+template <>
+struct parley::codec<A> : parley::struct_codec<A> {};
+
+template <>
+struct parley::codec<B> : parley::struct_codec<B> {};
+
+namespace {
 struct Inner {};
 struct Yes {};
 struct No {};

@@ -27,12 +27,14 @@
 //     length prefix followed by the field's payload, so
 //     variable-length fields compose in any position.
 //     Decoders validate every length before reading.
-//   - Other trivially copyable types encode by memcpy of
-//     their object representation. That is NOT portable: it
-//     assumes both peers share endianness, alignment, and
-//     padding layout. It exists for same-architecture links
-//     (in-process, shared memory); specialize codec<T> for
-//     anything crossing a machine boundary.
+// A message type with no codec is rejected at send/recv.
+// parley::memcpy_codec<T> is an explicit opt-in base for
+// same-architecture links: it encodes the object
+// representation, including any padding bytes, and assumes
+// both peers share endianness and layout. Padding bytes are
+// part of the encoding, so equal values with different
+// padding encode differently; prefer struct_codec unless
+// the object representation is exactly what must cross.
 //
 // decode() must reject malformed input by returning
 // error::decode_failed; it must never read past `size`.
@@ -217,7 +219,7 @@ struct struct_fixed<T, true, Fields...> {
 
     static void encode_fixed(const T& value, std::uint8_t* out) {
         std::size_t at = 0;
-        auto one = [&](auto field) {
+        [[maybe_unused]] auto one = [&](auto field) {
             using F = member_type_t<decltype(field)>;
             store_le(out + at, codec_fixed_size_v<F>, 4);
             at += 4;
@@ -288,8 +290,20 @@ struct arithmetic_codec {
     }
 };
 
+}  // namespace detail
+
+// Explicit opt-in codec encoding the object representation of
+// T. Use as a base:
+//
+//     template <>
+//     struct parley::codec<Raw> : parley::memcpy_codec<Raw> {};
+//
+// The encoding includes padding bytes and assumes both peers
+// share endianness and layout. T must be trivially copyable.
 template <class T>
 struct memcpy_codec {
+    static_assert(std::is_trivially_copyable_v<T>,
+                  "parley: memcpy_codec requires a trivially copyable type");
     static constexpr std::size_t encoded_size = sizeof(T);
 
     static void encode_fixed(const T& value, std::uint8_t* out) {
@@ -317,8 +331,6 @@ struct memcpy_codec {
     }
 };
 
-}  // namespace detail
-
 // long double is excluded from the arithmetic codec: the x87
 // 80-bit format carries indeterminate padding bits, so no portable
 // encoding exists. It is rejected at send/recv with a curated
@@ -327,13 +339,6 @@ template <class T>
 struct codec<T, std::enable_if_t<std::is_arithmetic_v<T> &&
                                  !std::is_same_v<T, long double>>>
     : detail::arithmetic_codec<T> {};
-
-template <class T>
-struct codec<T, std::enable_if_t<!std::is_arithmetic_v<T> &&
-                                 std::is_trivially_copyable_v<T> &&
-                                 !std::is_same_v<T, std::string> &&
-                                 !std::is_same_v<T, std::vector<std::uint8_t>>>>
-    : detail::memcpy_codec<T> {};
 
 template <>
 struct codec<std::string> {
@@ -430,11 +435,17 @@ inline constexpr bool has_codec_v = has_codec<T>::value;
 // Curated rejection of message types with no usable codec.
 // long double is named specifically: it is arithmetic, so a
 // built-in encoding is reasonably expected, and none exists.
+// void is the head message of non-send/recv heads, where the
+// head-kind diagnostic carries the error instead.
 template <class T>
 constexpr void assert_message_codec() {
     static_assert(!std::is_same_v<T, long double> || has_codec_v<T>,
                   "parley: no portable encoding for long double; "
                   "specialize parley::codec<T>");
+    static_assert(std::is_same_v<T, void> ||
+                      std::is_same_v<T, long double> || has_codec_v<T>,
+                  "parley: no codec for message type; specialize "
+                  "parley::codec<T> or derive from parley::struct_codec");
 }
 
 }  // namespace detail

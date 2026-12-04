@@ -41,6 +41,13 @@ struct M {
 };
 struct Loop {};
 
+}  // namespace
+
+template <>
+struct parley::codec<M> : parley::struct_codec<M, &M::n> {};
+
+namespace {
+
 using fixed_proto =
     parley::rec<Loop, parley::seq<parley::send<M>, parley::recv<M>,
                                   parley::var<Loop>>>;

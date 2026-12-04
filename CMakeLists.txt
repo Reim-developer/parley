@@ -105,6 +105,12 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(long_double_send
         long_double_send.cxx
         "parley: no portable encoding for long double")
+    parley_compile_fail_test(no_codec_send
+        no_codec_send.cxx
+        "parley: no codec for message type")
+    parley_compile_fail_test(no_codec_recv
+        no_codec_recv.cxx
+        "parley: no codec for message type")
 endif()
 
 if(PARLEY_BUILD_EXAMPLES)

@@ -13,6 +13,18 @@ static_assert(!parley::detail::has_codec_v<long double>,
 static_assert(parley::detail::has_codec_v<double>);
 static_assert(parley::detail::has_codec_v<float>);
 
+namespace {
+
+struct Narrow {
+    double value;
+};
+
+}  // namespace
+
+template <>
+struct parley::codec<Narrow>
+    : parley::struct_codec<Narrow, &Narrow::value> {};
+
 TEST(Regression001, FloatAndDoubleStillRoundTrip) {
     const auto d = parley::codec<double>::encode(2.5);
     const auto dv = parley::codec<double>::decode(d.data(), d.size());
@@ -26,13 +38,10 @@ TEST(Regression001, FloatAndDoubleStillRoundTrip) {
 }
 
 TEST(Regression001, LongDoubleViaUserSpecialization) {
-    // The escape hatch: a user codec converting through double.
-    struct narrow {
-        double value;
-    };
-    const auto bytes = parley::codec<narrow>::encode(narrow{3.25});
+    // The escape hatch: carry the value as a double field.
+    const auto bytes = parley::codec<Narrow>::encode(Narrow{3.25});
     const auto back =
-        parley::codec<narrow>::decode(bytes.data(), bytes.size());
+        parley::codec<Narrow>::decode(bytes.data(), bytes.size());
     ASSERT_TRUE(back.has_value());
     EXPECT_EQ(back.value().value, 3.25);
 }

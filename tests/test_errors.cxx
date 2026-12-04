@@ -51,6 +51,13 @@ struct Msg { std::uint32_t n; };
 struct Yes {};
 struct No {};
 
+}  // namespace
+
+template <>
+struct parley::codec<Msg> : parley::struct_codec<Msg, &Msg::n> {};
+
+namespace {
+
 using recv_proto = parley::recv<Msg>;
 
 TEST(Errors, TruncatedPayload) {

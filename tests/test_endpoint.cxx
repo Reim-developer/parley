@@ -29,42 +29,25 @@ struct Reject {};
 }  // namespace
 
 template <>
-struct parley::codec<Auth> {
-    static std::vector<std::uint8_t> encode(const Auth& a) {
-        return parley::codec<std::string>::encode(a.user);
-    }
-    static parley::result<Auth> decode(const std::uint8_t* d, std::size_t n) {
-        auto s = parley::codec<std::string>::decode(d, n);
-        if (!s) return s.error();
-        return Auth{std::move(s).value()};
-    }
-};
+struct parley::codec<Auth> : parley::struct_codec<Auth, &Auth::user> {};
 
 template <>
-struct parley::codec<Request> {
-    static std::vector<std::uint8_t> encode(const Request& r) {
-        return parley::codec<std::string>::encode(r.text);
-    }
-    static parley::result<Request> decode(const std::uint8_t* d,
-                                          std::size_t n) {
-        auto s = parley::codec<std::string>::decode(d, n);
-        if (!s) return s.error();
-        return Request{std::move(s).value()};
-    }
-};
+struct parley::codec<Welcome>
+    : parley::struct_codec<Welcome, &Welcome::session> {};
 
 template <>
-struct parley::codec<Response> {
-    static std::vector<std::uint8_t> encode(const Response& r) {
-        return parley::codec<std::string>::encode(r.rows);
-    }
-    static parley::result<Response> decode(const std::uint8_t* d,
-                                           std::size_t n) {
-        auto s = parley::codec<std::string>::decode(d, n);
-        if (!s) return s.error();
-        return Response{std::move(s).value()};
-    }
-};
+struct parley::codec<Request>
+    : parley::struct_codec<Request, &Request::text> {};
+
+template <>
+struct parley::codec<Response>
+    : parley::struct_codec<Response, &Response::rows> {};
+
+template <>
+struct parley::codec<Ping> : parley::struct_codec<Ping, &Ping::n> {};
+
+template <>
+struct parley::codec<Pong> : parley::struct_codec<Pong, &Pong::n> {};
 
 namespace {
 
