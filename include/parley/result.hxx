@@ -110,7 +110,71 @@ struct dependent_false : std::false_type {};
 }  // namespace detail
 
 template <class T, class E = error>
-class result {
+class result;
+
+template <class E>
+class result<void, E>;
+
+template <class E>
+class [[nodiscard]] result<void, E> {
+public:
+    using value_type = void;
+    using error_type = E;
+
+    result() noexcept : err_(E{}), has_(true) {}
+    result(E err) noexcept
+        : err_(err),
+          info_(std::is_same_v<E, ::parley::error>
+                    ? ::parley::error_info{err, 0, 0}
+                    : ::parley::error_info{}),
+          has_(false) {}
+
+    template <class U = E,
+              std::enable_if_t<std::is_same_v<U, ::parley::error>, int> = 0>
+    result(::parley::error_info info) noexcept
+        : err_(info.code), info_(info), has_(false) {}
+
+    bool has_value() const noexcept { return has_; }
+    explicit operator bool() const noexcept { return has_; }
+    void value() const {
+        if (!has_) {
+            assert(false && "parley: value() called on a failed result");
+            std::abort();
+        }
+    }
+    E error() const noexcept { return has_ ? E{} : err_; }
+    ::parley::error_info error_info() const noexcept {
+        return has_ ? ::parley::error_info{} : info_;
+    }
+
+    template <class F>
+    auto and_then(F&& f) && {
+        using next_result = std::decay_t<decltype(f())>;
+        if (!has_) return next_result(error_info());
+        return f();
+    }
+
+    template <class F>
+    auto transform(F&& f) && {
+        using U = std::decay_t<decltype(f())>;
+        if (!has_) return result<U>(error_info());
+        if constexpr (std::is_void_v<U>) {
+            f();
+            return result<void>{};
+        } else {
+            return result<U>(f());
+        }
+    }
+
+private:
+    E err_;
+    ::parley::error_info info_{};
+    bool has_;
+};
+
+
+template <class T, class E>
+class [[nodiscard]] result {
 public:
     using value_type = T;
     using error_type = E;
@@ -218,6 +282,30 @@ public:
         return has_ ? ::parley::error_info{} : info_;
     }
 
+    // Monadic chaining. and_then applies f to the value;
+    // f returns a result<U>, which becomes the result.
+    // transform applies f to the value and wraps its return
+    // value. On failure both propagate the error unchanged
+    // and f is not called.
+    template <class F>
+    auto and_then(F&& f) && {
+        using next_result = std::decay_t<decltype(f(std::move(*this).value()))>;
+        if (!has_) return next_result(error_info());
+        return f(std::move(*this).value());
+    }
+
+    template <class F>
+    auto transform(F&& f) && {
+        using U = std::decay_t<decltype(f(std::move(*this).value()))>;
+        if (!has_) return result<U>(error_info());
+        if constexpr (std::is_void_v<U>) {
+            f(std::move(*this).value());
+            return result<void>{};
+        } else {
+            return result<U>(f(std::move(*this).value()));
+        }
+    }
+
 private:
     T& value_ref() { return *reinterpret_cast<T*>(storage_); }
     const T& value_ref() const {
@@ -239,44 +327,6 @@ private:
     E err_{};
     ::parley::error_info info_{};
     bool has_ = false;
-};
-
-template <class E>
-class result<void, E> {
-public:
-    using value_type = void;
-    using error_type = E;
-
-    result() noexcept : err_(E{}), has_(true) {}
-    result(E err) noexcept
-        : err_(err),
-          info_(std::is_same_v<E, ::parley::error>
-                    ? ::parley::error_info{err, 0, 0}
-                    : ::parley::error_info{}),
-          has_(false) {}
-
-    template <class U = E,
-              std::enable_if_t<std::is_same_v<U, ::parley::error>, int> = 0>
-    result(::parley::error_info info) noexcept
-        : err_(info.code), info_(info), has_(false) {}
-
-    bool has_value() const noexcept { return has_; }
-    explicit operator bool() const noexcept { return has_; }
-    void value() const {
-        if (!has_) {
-            assert(false && "parley: value() called on a failed result");
-            std::abort();
-        }
-    }
-    E error() const noexcept { return has_ ? E{} : err_; }
-    ::parley::error_info error_info() const noexcept {
-        return has_ ? ::parley::error_info{} : info_;
-    }
-
-private:
-    E err_;
-    ::parley::error_info info_{};
-    bool has_;
 };
 
 }  // namespace parley

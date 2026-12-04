@@ -93,6 +93,25 @@ TEST(Endpoint, RecvReturnsReceivedWithBindings) {
     (void)next;
 }
 
+TEST(Endpoint, AndThenChainsOperations) {
+    auto [a, b] = parley::make_pair<
+        parley::seq<parley::send<Ping>, parley::recv<Pong>>>();
+    std::thread peer([b = std::move(b)]() mutable {
+        auto got = std::move(b).recv();
+        if (!got) return;
+        auto sent =
+            std::move(got).value().next.send(Pong{got.value().msg.n + 1});
+        (void)sent;
+    });
+    auto r = std::move(a)
+                 .send(Ping{3})
+                 .and_then([](auto&& ep) { return std::move(ep).recv(); })
+                 .transform([](auto&& received) { return received.msg.n; });
+    peer.join();
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r.value(), 4u);
+}
+
 TEST(Endpoint, AuthQueryLoopWithRecursion) {
     auto [client, server] = parley::make_pair<client_proto>();
 

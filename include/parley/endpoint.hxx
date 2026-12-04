@@ -468,7 +468,7 @@ public:
     bool alive() const noexcept { return state_.alive; }
 
     template <class Msg>
-    PARLEY_DETAIL_NOINLINE auto send(Msg&& msg) && -> result<endpoint<detail::next_t<P>, Transport, MaxFrame>> {
+    [[nodiscard]] PARLEY_DETAIL_NOINLINE auto send(Msg&& msg) && -> result<endpoint<detail::next_t<P>, Transport, MaxFrame>> {
         detail::assert_send_head<P>();
         // Guarded by the head kind so that exactly one
         // curated diagnostic fires: on a non-send head the
@@ -500,7 +500,7 @@ public:
         return take_next<detail::next_t<P>>();
     }
 
-    PARLEY_DETAIL_NOINLINE auto recv() && -> result<received<detail::head_msg_t<P>,
+    [[nodiscard]] PARLEY_DETAIL_NOINLINE auto recv() && -> result<received<detail::head_msg_t<P>,
                                        endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
         detail::assert_recv_head<P>();
         detail::assert_message_codec<detail::head_msg_t<P>>();
@@ -532,12 +532,12 @@ public:
     // pass an instance (select(Quit{})) so the label is
     // deduced, or name it explicitly (select<Quit>()).
     template <class Label>
-    auto select(Label) && -> result<endpoint<detail::branch_cont_t<P, std::decay_t<Label>>, Transport, MaxFrame>> {
+    [[nodiscard]] auto select(Label) && -> result<endpoint<detail::branch_cont_t<P, std::decay_t<Label>>, Transport, MaxFrame>> {
         return std::move(*this).template select<std::decay_t<Label>>();
     }
 
     template <class Label>
-    PARLEY_DETAIL_NOINLINE auto select() && -> result<endpoint<detail::branch_cont_t<P, Label>, Transport, MaxFrame>> {
+    [[nodiscard]] PARLEY_DETAIL_NOINLINE auto select() && -> result<endpoint<detail::branch_cont_t<P, Label>, Transport, MaxFrame>> {
         detail::assert_select_head<P>();
         static_assert(detail::head_kind_v<P> != detail::head_kind::select ||
                           detail::branch_index_v<P, Label> !=
@@ -556,7 +556,7 @@ public:
         return take_next<detail::branch_cont_t<P, Label>>();
     }
 
-    PARLEY_DETAIL_NOINLINE auto offer() && -> result<detail::offer_variant_t<detail::head_t<P>, Transport, MaxFrame>> {
+    [[nodiscard]] PARLEY_DETAIL_NOINLINE auto offer() && -> result<detail::offer_variant_t<detail::head_t<P>, Transport, MaxFrame>> {
         detail::assert_offer_head<P>();
         if (!state_.alive) return error::invalid_state;
         state_.alive = false;
@@ -579,7 +579,7 @@ public:
     // Handlers returning result<U> are flattened: match
     // returns result<U> and handler errors propagate.
     template <class Visitor>
-    auto match(Visitor&& visitor) && -> result<typename detail::match_return<
+    [[nodiscard]] auto match(Visitor&& visitor) && -> result<typename detail::match_return<
         std::decay_t<Visitor>, detail::head_t<P>, Transport,
         MaxFrame>::value_type> {
         detail::assert_offer_head<P>();

@@ -203,6 +203,59 @@ TEST(Result, ValueAndErrorAccess) {
     EXPECT_EQ(parley::to_string(bad.error()), std::string("decode_failed"));
 }
 
+TEST(Result, AndThenChangesType) {
+    parley::result<int> ok = 5;
+    auto chained = std::move(ok).and_then([](int v) {
+        return parley::result<std::string>(std::to_string(v * 2));
+    });
+    ASSERT_TRUE(chained);
+    EXPECT_EQ(chained.value(), "10");
+}
+
+TEST(Result, AndThenPropagatesErrorWithoutCalling) {
+    parley::result<int> bad = parley::error_info{
+        parley::error::frame_too_large, 8, 100};
+    bool called = false;
+    auto chained = std::move(bad).and_then([&](int v) {
+        called = true;
+        return parley::result<std::string>(std::to_string(v));
+    });
+    EXPECT_FALSE(called);
+    ASSERT_FALSE(chained);
+    EXPECT_EQ(chained.error(), parley::error::frame_too_large);
+    EXPECT_EQ(chained.error_info().expected, 8u);
+    EXPECT_EQ(chained.error_info().observed, 100u);
+}
+
+TEST(Result, TransformWrapsValue) {
+    parley::result<int> ok = 3;
+    auto t = std::move(ok).transform([](int v) { return v + 4; });
+    ASSERT_TRUE(t);
+    EXPECT_EQ(t.value(), 7);
+
+    parley::result<int> bad = parley::error::peer_closed;
+    auto t2 = std::move(bad).transform([](int v) { return v + 4; });
+    ASSERT_FALSE(t2);
+    EXPECT_EQ(t2.error(), parley::error::peer_closed);
+}
+
+TEST(Result, VoidChaining) {
+    parley::result<void> ok;
+    auto t = std::move(ok).transform([] { return 42; });
+    ASSERT_TRUE(t);
+    EXPECT_EQ(t.value(), 42);
+
+    auto chained = parley::result<void>{}.and_then(
+        [] { return parley::result<int>(1); });
+    ASSERT_TRUE(chained);
+    EXPECT_EQ(chained.value(), 1);
+
+    auto bad = parley::result<void>{parley::error::transport_error}
+                   .and_then([] { return parley::result<int>(1); });
+    ASSERT_FALSE(bad);
+    EXPECT_EQ(bad.error(), parley::error::transport_error);
+}
+
 struct TwoStrings {
     std::string first;
     std::string second;
