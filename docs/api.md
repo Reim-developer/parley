@@ -4,8 +4,9 @@ All names live in namespace `parley`. Include
 `<parley/parley.hxx>` for everything, or the individual
 headers: `protocol.hxx`, `endpoint.hxx`, `codec.hxx`,
 `framing.hxx`, `memory_transport.hxx`, `result.hxx`,
-`loop.hxx`, `global.hxx`, `local.hxx`, `projection.hxx`,
-`mp_transport.hxx`, `mp_endpoint.hxx`, `version.hxx`.
+`outcome.hxx`, `loop.hxx`, `flow.hxx`, `global.hxx`,
+`local.hxx`, `projection.hxx`, `mp_transport.hxx`,
+`mp_endpoint.hxx`, `version.hxx`.
 `transport.hxx` includes the framing and memory-transport
 headers.
 
@@ -97,7 +98,17 @@ on a consumed endpoint returns `error::invalid_state`.
   handlers `parley::handler<Label>(fn)` may be passed
   instead of a visitor; `fn` receives the branch endpoint.
   `parley::overloaded` builds an overload set from
-  lambdas.
+  lambdas. In a loop body, handlers may instead return a
+  mix of `again(...)`, `done(value)`, an `error` or
+  `error_info`, `result<loop_outcome<EP, R>>`, and flow
+  steps carrying those: the result type `R` is deduced
+  from the `done` branches, every branch is converted to
+  `result<loop_outcome<EP, R>>`, and handlers that
+  disagree on `R` are a compile-time error:
+
+```
+error: static assertion failed: parley: loop outcome handlers disagree on the loop result type
+```
 
 Operations the protocol forbids at the current state do
 not compile. The diagnostic names the expected operation:
@@ -116,12 +127,12 @@ error: static assertion failed: parley: protocol has ended; send is not allowed 
 
 ```cpp
 auto [client, server] = parley::make_pair<client_proto>();
-auto c1 = std::move(client).send(Auth{"reim"});
+auto c1 = parley::flow(std::move(client)).send(Auth{"reim"}).done();
 if (!c1) { /* c1.error() */ }
-auto s1 = std::move(server).recv();
-auto s2 = std::move(s1).value().next.send(Welcome{42});
-auto c2 = std::move(c1).value().recv();
-auto c3 = std::move(c2).value().next.select(Query{});
+auto s1 = parley::flow(std::move(server)).recv();
+auto s2 = parley::flow(std::move(s1).value().next).send(Welcome{42}).done();
+auto c2 = parley::flow(std::move(c1).value()).recv();
+auto c3 = parley::flow(std::move(c2).value().next).select(Query{}).done();
 ```
 
 ### Loop driver
@@ -135,6 +146,80 @@ with `parley::again(next_ep)` to continue or
 return types of a `match` inside the body. The driver is a
 single loop; the endpoint type after each iteration is the
 loop state again.
+
+`parley::body<R>(lambda)` wraps a loop body so the lambda
+needs no trailing return type: the endpoint type is
+deduced, and the lambda's return value may be `again(...)`,
+`done(value)`, an `error` or `error_info`,
+`result<loop_outcome<EP, R>>`, or a flow step carrying one
+of those. A lambda with several `return` statements must
+still return one common type, as in any C++ lambda; the
+`match` unification above covers the branching case.
+
+```cpp
+auto r = parley::loop(
+    std::move(ep),
+    parley::body<int>([](auto&& at_select) {
+        return parley::flow(std::move(at_select))
+            .select(Query{})
+            .send(Request{"select 1"})
+            .recv_then([](auto&& resp) {
+                return parley::flow(std::move(resp.next)).done();
+            })
+            .transform([](auto&& next) {
+                return parley::again(std::move(next));
+            });
+    }));
+```
+
+### Flow chains
+
+`parley::flow(ep)` returns a chain over a binary endpoint.
+Each step performs one endpoint operation and returns the
+chain in the next protocol state; a runtime failure is
+recorded in the chain and later steps do not run. Chains
+are built on the endpoint operations above, and protocol
+misuse through a chain produces the same diagnostics as
+endpoint misuse.
+
+| Step | Returns |
+| --- | --- |
+| `send(msg)` | chain in the next state |
+| `select(Label{})` / `select<Label>()` | chain in the branch state |
+| `recv()` | `flow_step<EP, received<Msg, NextEP>, Chain>` |
+| `recv_then(fn)` | `flow_step` of `fn`'s result |
+| `match(visitor)` / `match(handlers...)` | the endpoint `match` result |
+| `done()` | `result<EP>` |
+
+`recv_then(fn)` calls `fn(received)` with the received
+message and next endpoint; `fn` returns `result<NextEP>`
+or a chain, and the step carries `NextEP` (a chain result
+is normalized through its `done()`).
+
+`flow_step<EP, T, Chain>` has three states:
+
+- value: `has_value()` is true; `value() &&` extracts
+  `T`; `operator bool` is true.
+- retryable: the receive reported `error::would_block`.
+  The endpoint was not consumed; the step retains it.
+  `retry() &&` returns the chain with the endpoint in the
+  pre-receive state, and the chain may run the receive
+  again.
+- failed: any other error. `error()` and `error_info()`
+  report it; the endpoint is consumed.
+
+`transform(fn)` maps the step's value and passes the
+retryable and failed states through unchanged.
+`to_result() &&` converts the step to `result<T>`; a
+retryable step becomes the `would_block` error and the
+retained endpoint is dropped.
+
+`parley::mp_flow(ep)` is the multiparty chain, with
+`send_to(Role{}, msg)`, `recv_from(Role{})`,
+`recv_then(Role{}, fn)`, `select(Label{})`, `match`, and
+`done()`. Role and label arguments are values; the
+template forms `send_to<To>(msg)` and `recv_from<From>()`
+remain available on endpoints and chains.
 
 ## Results and errors
 
@@ -381,10 +466,11 @@ runs Role's projection. It is move-only and consumed per
 operation, with the same failure discipline as the binary
 endpoint (including the `would_block` exception):
 
-- `send_to<To>(msg) &&` → `result<mp_endpoint<...>>`.
-  Argument conversion follows `send`.
-- `recv_from<From>() &&` → `result<received<Msg,
-  mp_endpoint<...>>>`.
+- `send_to(To{}, msg) &&` (or `send_to<To>(msg)`) →
+  `result<mp_endpoint<...>>`. Argument conversion follows
+  `send`.
+- `recv_from(From{}) &&` (or `recv_from<From>()`) →
+  `result<received<Msg, mp_endpoint<...>>>`.
 - `select(Label{}) &&` / `select<Label>()` → sends the
   branch-index frame to every recipient role, in
   roles-list order. A failure partway leaves earlier
@@ -430,7 +516,9 @@ non-blocking endpoints for polling drivers.
 ```cpp
 auto session = parley::make_mp_session<auth_log>();
 auto client = std::move(std::get<0>(session));
-auto sent = std::move(client).send_to<Server>(Auth{"reim"});
+auto sent = parley::mp_flow(std::move(client))
+                .send_to(Server{}, Auth{"reim"})
+                .done();
 ```
 
 ## C++20 layer

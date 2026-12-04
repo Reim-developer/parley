@@ -34,6 +34,24 @@ Added:
   tagged handlers, `match` flattening of `result`-returning
   handlers, and `send` accepting arguments constructible
   to the message type.
+- Flow chains: `parley::flow(ep)` and `parley::mp_flow(ep)`
+  sequence endpoint operations with error short-circuiting;
+  `flow_step` carries value, retryable (`would_block`, the
+  endpoint retained for `retry()`), and failed states;
+  `recv_then` continues from a received message;
+  `transform` maps step values.
+- `parley::body<R>(lambda)` loop-body wrapper: no trailing
+  return type; `again`/`done`/error/flow-step returns are
+  converted to `result<loop_outcome<EP, R>>`.
+- `match` loop-outcome unification: handlers may mix
+  `again(...)`, `done(value)`, errors, and
+  `result<loop_outcome<EP, R>>`; `R` is deduced and a
+  disagreement on `R` is a single compile-time error.
+- Value-form role and label arguments:
+  `send_to(Role{}, msg)`, `recv_from(Role{})`, and
+  `select(Label{})` on endpoints and chains. The template
+  forms remain available.
+- The `flow_tour` example.
 - `error::would_block` and the `recv_outcome` receive
   contract: a would-block receive does not consume the
   endpoint and may be retried; frame assembly resumes

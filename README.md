@@ -55,15 +55,17 @@ struct parley::codec<Pong> : parley::struct_codec<Pong, &Pong::n> {};
 int main() {
     auto [a, b] = parley::make_pair<ping_pong>();
 
-    auto sent = std::move(a).send(Ping{1});
+    auto sent = parley::flow(std::move(a)).send(Ping{1}).done();
     if (!sent) return 1;
-    auto got = std::move(b).recv();
+    auto got = parley::flow(std::move(b)).recv();
     if (!got) return 1;
-    auto replied = std::move(got).value().next.send(Pong{10});
+    auto replied = parley::flow(std::move(got).value().next)
+                       .send(Pong{10})
+                       .done();
     if (!replied) return 1;
-    auto back = std::move(sent).value().recv();
+    auto back = parley::flow(std::move(sent).value()).recv();
     if (!back) return 1;
-    return back.value().msg.n == 10 ? 0 : 1;
+    return std::move(back).value().msg.n == 10 ? 0 : 1;
 }
 ```
 
@@ -77,9 +79,9 @@ error: static assertion failed: parley: protocol expects recv here, not send
 ```
 
 Complete programs are in `examples/`: `ping_pong`,
-`auth_query`, `file_transfer`, `order_protocol`, and the
-multiparty examples `mp_auth_log`, `mp_trade`,
-`mp_two_phase`.
+`auth_query`, `file_transfer`, `order_protocol`,
+`flow_tour`, and the multiparty examples `mp_auth_log`,
+`mp_trade`, `mp_two_phase`.
 
 ## Concepts
 
@@ -102,6 +104,22 @@ holding the endpoint in the next state. An operation the
 protocol does not permit at the current state does not
 compile. A consumed endpoint reports
 `error::invalid_state` on reuse.
+
+**Flow.** `flow(ep)` sequences endpoint operations as a
+chain: each step performs one operation and returns the
+chain in the next protocol state, and a runtime failure
+short-circuits the remaining steps. `recv()` and
+`recv_then(fn)` return a `flow_step`; a step whose
+transport reported `would_block` is retryable, and
+`retry()` resumes the chain with the endpoint unconsumed.
+`mp_flow(ep)` is the multiparty form. Role and label
+arguments are passed as values: `send_to(Server{}, msg)`,
+`recv_from(Client{})`, `select(Quit{})`. Chains are built
+on the endpoint operations, which remain available
+directly. Loop bodies use `body<R>(lambda)` and return
+`again(...)`, `done(value)`, or an error; `match()`
+handlers may mix those forms and the loop result type is
+deduced.
 
 **Transport.** User-provided byte transport. parley
 performs no I/O. A transport provides
@@ -159,13 +177,17 @@ does not compile.
 | `memory_transport` | class | In-memory transport |
 | `make_pair<P>()` | function | Connected endpoint pair for `P` and `dual_t<P>` |
 | `loop(endpoint, body)` | function | O(1)-stack driver for recursive protocols |
+| `flow(ep)` | function | Chain over a binary endpoint |
+| `mp_flow(ep)` | function | Chain over a multiparty endpoint |
+| `flow_step<EP, T, Chain>` | class | Chain receive outcome: value, retryable, or failure |
+| `body<R>(lambda)` | function | Loop body wrapper; deduces the endpoint type |
 | `global<roles<R...>, Body>` | protocol | Multiparty global protocol |
 | `gmsg<From, To, T, Cont>` | protocol | Role-addressed message |
 | `gchoice<From, Branch...>` | protocol | Role-addressed choice |
 | `project_t<G, Role>` | type | Role's local protocol |
 | `mp_endpoint<G, Role>` | class | Multiparty endpoint |
-| `mp_endpoint::send_to<To>(msg)` | operation | Send to role `To` |
-| `mp_endpoint::recv_from<From>()` | operation | Receive from role `From` |
+| `mp_endpoint::send_to(To{}, msg)` | operation | Send to role `To` |
+| `mp_endpoint::recv_from(From{})` | operation | Receive from role `From` |
 | `make_mp_session<G>()` | function | One endpoint per role over a hub |
 | `mp_memory_hub` | class | In-memory multiparty transport |
 | `struct_codec<T, &T::field...>` | codec | Codec derived from member pointers |
