@@ -149,14 +149,14 @@ public:
 
     template <class F>
     auto and_then(F&& f) && {
-        using next_result = std::decay_t<decltype(f())>;
+        using next_result = std::decay_t<std::invoke_result_t<F&>>;
         if (!has_) return next_result(error_info());
         return f();
     }
 
     template <class F>
     auto transform(F&& f) && {
-        using U = std::decay_t<decltype(f())>;
+        using U = std::decay_t<std::invoke_result_t<F&>>;
         if (!has_) return result<U>(error_info());
         if constexpr (std::is_void_v<U>) {
             f();
@@ -289,14 +289,14 @@ public:
     // and f is not called.
     template <class F>
     auto and_then(F&& f) && {
-        using next_result = std::decay_t<decltype(f(std::move(*this).value()))>;
+        using next_result = std::decay_t<std::invoke_result_t<F&, T&&>>;
         if (!has_) return next_result(error_info());
         return f(std::move(*this).value());
     }
 
     template <class F>
     auto transform(F&& f) && {
-        using U = std::decay_t<decltype(f(std::move(*this).value()))>;
+        using U = std::decay_t<std::invoke_result_t<F&, T&&>>;
         if (!has_) return result<U>(error_info());
         if constexpr (std::is_void_v<U>) {
             f(std::move(*this).value());

@@ -84,7 +84,7 @@ struct tagged_handler {
     template <class Offered>
     auto operator()(Offered&& alt) -> std::enable_if_t<
         std::is_same_v<typename std::decay_t<Offered>::label, Label>,
-        decltype(fn(std::move(alt.endpoint)))> {
+        std::invoke_result_t<F&, decltype(std::move(alt.endpoint))>> {
         return fn(std::move(alt.endpoint));
     }
 };
