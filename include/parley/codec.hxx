@@ -261,6 +261,31 @@ struct optional_fixed<T, true> {
 template <class T>
 struct optional_fixed<T, false> {};
 
+// Fixed-size members for the array codec when the element
+// codec is fixed-size.
+template <class T, std::size_t N, bool Fixed>
+struct array_fixed;
+
+template <class T, std::size_t N>
+struct array_fixed<T, N, true> {
+    static constexpr std::size_t encoded_size =
+        N * (4 + codec_fixed_size_v<T>);
+
+    static void encode_fixed(const std::array<T, N>& value,
+                             std::uint8_t* out) {
+        std::size_t at = 0;
+        for (const T& element : value) {
+            store_le(out + at, codec_fixed_size_v<T>, 4);
+            at += 4;
+            codec<T>::encode_fixed(element, out + at);
+            at += codec_fixed_size_v<T>;
+        }
+    }
+};
+
+template <class T, std::size_t N>
+struct array_fixed<T, N, false> {};
+
 // --- built-in codec implementations -------------------------------
 
 template <class T>
@@ -490,6 +515,40 @@ struct codec<std::optional<T>>
         auto inner = codec<T>::decode(data + 1, size - 1);
         if (!inner) return inner.error_info();
         return std::optional<T>{std::move(inner).value()};
+    }
+};
+
+// std::array<T, N>: N framed fields in order. Decoding
+// requires exactly N fields and exact consumption. Fixed-
+// size when the element codec is.
+template <class T, std::size_t N>
+struct codec<std::array<T, N>>
+    : detail::array_fixed<T, N, detail::codec_is_fixed_v<T>> {
+    static void encode_into(const std::array<T, N>& value,
+                            std::vector<std::uint8_t>& out) {
+        for (const T& element : value) {
+            detail::encode_field(element, out);
+        }
+    }
+
+    static std::vector<std::uint8_t> encode(
+        const std::array<T, N>& value) {
+        std::vector<std::uint8_t> out;
+        encode_into(value, out);
+        return out;
+    }
+
+    static result<std::array<T, N>> decode(const std::uint8_t* data,
+                                           std::size_t size) {
+        std::array<T, N> value{};
+        std::size_t pos = 0;
+        for (T& element : value) {
+            if (!detail::decode_field_into(data, size, pos, element)) {
+                return error::decode_failed;
+            }
+        }
+        if (pos != size) return error::decode_failed;
+        return value;
     }
 };
 

@@ -464,4 +464,45 @@ TEST(OptionalCodec, HostileInputRejected) {
     EXPECT_FALSE(parley::codec<OS>::decode(bad_tag_s, 1));
 }
 
+TEST(ArrayCodec, RoundTrips) {
+    using A = std::array<std::uint16_t, 3>;
+    EXPECT_EQ(round_trip<A>(A{1, 2, 3}), (A{1, 2, 3}));
+
+    using AS = std::array<std::string, 2>;
+    EXPECT_EQ(round_trip<AS>(AS{"x", "yy"}), (AS{"x", "yy"}));
+
+    using A0 = std::array<std::uint32_t, 0>;
+    EXPECT_EQ(round_trip<A0>(A0{}), A0{});
+}
+
+TEST(ArrayCodec, FixedSizeWhenElementFixed) {
+    using A = std::array<std::uint16_t, 3>;
+    static_assert(parley::detail::codec_is_fixed_v<A>);
+    static_assert(parley::detail::codec_fixed_size_v<A> == 18);
+    static_assert(!parley::detail::codec_is_fixed_v<
+                  std::array<std::string, 2>>);
+
+    const A in{5, 6, 7};
+    std::uint8_t fixed[18] = {};
+    parley::codec<A>::encode_fixed(in, fixed);
+    const auto bytes = parley::codec<A>::encode(in);
+    ASSERT_EQ(bytes.size(), 18u);
+    EXPECT_TRUE(std::equal(bytes.begin(), bytes.end(), fixed));
+}
+
+TEST(ArrayCodec, HostileInputRejected) {
+    using A = std::array<std::uint16_t, 3>;
+    const auto bytes = parley::codec<A>::encode(A{1, 2, 3});
+    // Missing last field.
+    EXPECT_FALSE(parley::codec<A>::decode(bytes.data(), 12));
+    // Extra field appended.
+    auto extra = bytes;
+    extra.insert(extra.end(), bytes.begin(), bytes.begin() + 6);
+    EXPECT_FALSE(parley::codec<A>::decode(extra.data(), extra.size()));
+    // Field length overrun.
+    auto bad = bytes;
+    bad[0] = 0xff;
+    EXPECT_FALSE(parley::codec<A>::decode(bad.data(), bad.size()));
+}
+
 }  // namespace
