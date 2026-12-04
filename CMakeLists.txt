@@ -164,6 +164,14 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(loop_outcome_conflict
         loop_outcome_conflict.cxx
         "parley: loop outcome handlers disagree on the loop result type")
+    parley_compile_fail_test(flow_wrong_op
+        flow_wrong_op.cxx "parley: protocol expects recv here, not send")
+    parley_compile_fail_test(flow_wrong_message_type
+        flow_wrong_message_type.cxx
+        "parley: wrong message type for send")
+    parley_compile_fail_test(flow_select_unknown_label
+        flow_select_unknown_label.cxx
+        "parley: select label is not a branch of this protocol choice")
 endif()
 
 if(PARLEY_FUZZING)
