@@ -1,15 +1,15 @@
 // Order protocol: a FIX-like order flow. The client sends
 // orders in a loop; the venue answers each with a fill, a
 // rejection, or closes the session. Shows a three-way offer
-// whose branches loop back or terminate, and messages with
-// several fields encoded by a custom codec.
+// whose branches loop back or terminate, messages with
+// several fields encoded by a custom codec, and flow chains
+// inside loop bodies.
 
 #include <parley/parley.hxx>
 
 #include <cstdio>
 #include <string>
 #include <thread>
-#include <type_traits>
 
 namespace {
 
@@ -48,48 +48,50 @@ using client_proto = parley::rec<
                                 parley::var<Loop>>>,
                             parley::branch<Closed, parley::end>>>>;
 
-bool check(bool ok, const char* what) {
-    if (!ok) std::printf("order_protocol: %s failed\n", what);
-    return ok;
-}
-
 // Venue side: fills orders for known symbols, rejects the
 // rest, closes after three orders. Driven by the loop
 // driver, so the stack stays O(1).
 template <class EP>
 int venue(EP&& ep) {
-    using outcome = parley::loop_outcome<std::decay_t<EP>, int>;
     int orders_seen = 0;
     auto r = parley::loop(
         std::move(ep),
-        [&orders_seen](auto&& ep) -> parley::result<outcome> {
-            auto order = std::move(ep).recv();
-            if (!order) return order.error_info();
-            const NewOrder o = order.value().msg;
-            std::printf("venue: order %s x%u\n", o.symbol.c_str(),
-                        o.qty);
-            auto ep2 = std::move(order).value().next;
-            ++orders_seen;
-            if (orders_seen >= 3) {
-                auto closed = std::move(ep2).select(Closed{});
-                if (!closed) return closed.error_info();
-                return parley::done(orders_seen);
-            }
-            if (o.symbol == "ACME") {
-                auto sel = std::move(ep2).select(Filled{});
-                if (!sel) return sel.error_info();
-                auto filled =
-                    std::move(sel).value().send(Fill{o.qty, 12345});
-                if (!filled) return filled.error_info();
-                return parley::again(std::move(filled).value());
-            }
-            auto sel = std::move(ep2).select(Rejected{});
-            if (!sel) return sel.error_info();
-            auto rejected = std::move(sel).value().send(
-                RejectReason{"unknown symbol"});
-            if (!rejected) return rejected.error_info();
-            return parley::again(std::move(rejected).value());
-        });
+        parley::body<int>([&orders_seen](auto&& ep) {
+            using loop_ep = std::decay_t<decltype(ep)>;
+            using outcome = parley::loop_outcome<loop_ep, int>;
+            return parley::flow(std::move(ep)).recv_then(
+                [&orders_seen](auto&& got) -> parley::result<outcome> {
+                    const NewOrder o = got.msg;
+                    std::printf("venue: order %s x%u\n", o.symbol.c_str(),
+                                o.qty);
+                    ++orders_seen;
+                    if (orders_seen >= 3) {
+                        return parley::flow(std::move(got.next))
+                            .select(Closed{})
+                            .done()
+                            .transform([](auto&&) {
+                                return outcome{parley::done(3)};
+                            });
+                    }
+                    if (o.symbol == "ACME") {
+                        return parley::flow(std::move(got.next))
+                            .select(Filled{})
+                            .send(Fill{o.qty, 12345})
+                            .done()
+                            .transform([](auto&& next) {
+                                return outcome{
+                                    parley::again(std::move(next))};
+                            });
+                    }
+                    return parley::flow(std::move(got.next))
+                        .select(Rejected{})
+                        .send(RejectReason{"unknown symbol"})
+                        .done()
+                        .transform([](auto&& next) {
+                            return outcome{parley::again(std::move(next))};
+                        });
+                });
+        }));
     return r ? r.value() : -1;
 }
 
@@ -97,49 +99,58 @@ int venue(EP&& ep) {
 // venue closes the session. Returns orders answered.
 template <class EP>
 int run_client(EP&& ep, const NewOrder* orders, std::size_t count) {
-    using outcome = parley::loop_outcome<std::decay_t<EP>, int>;
     std::size_t index = 0;
     int answered = 0;
     auto r = parley::loop(
         std::move(ep),
-        [&](auto&& ep) -> parley::result<outcome> {
+        parley::body<int>([&](auto&& ep) {
+            using loop_ep = std::decay_t<decltype(ep)>;
+            using outcome = parley::loop_outcome<loop_ep, int>;
             if (index >= count) {
-                return parley::error_info{parley::error::protocol_violation,
-                                          0, 0};
+                return parley::result<outcome>{parley::error_info{
+                    parley::error::protocol_violation, 0, 0}};
             }
-            auto sent = std::move(ep).send(orders[index]);
-            if (!sent) return sent.error_info();
-            return std::move(sent).value().match(
-                [&](auto&& alt) -> parley::result<outcome> {
-                    using Alt = std::decay_t<decltype(alt)>;
-                    if constexpr (std::is_same_v<typename Alt::label,
-                                                 Filled>) {
-                        auto fill = std::move(alt.endpoint).recv();
-                        if (!fill) return fill.error_info();
-                        std::printf("client: filled %u @ %u cents\n",
-                                    fill.value().msg.qty,
-                                    fill.value().msg.price_cents);
-                        ++index;
-                        ++answered;
-                        return parley::again(
-                            std::move(fill).value().next);
-                    } else if constexpr (std::is_same_v<
-                                             typename Alt::label,
-                                             Rejected>) {
-                        auto reason = std::move(alt.endpoint).recv();
-                        if (!reason) return reason.error_info();
-                        std::printf("client: rejected: %s\n",
-                                    reason.value().msg.text.c_str());
-                        ++index;
-                        ++answered;
-                        return parley::again(
-                            std::move(reason).value().next);
-                    } else {
-                        std::printf("client: venue closed the session\n");
-                        return parley::done(answered);
-                    }
+            return parley::flow(std::move(ep))
+                .send(orders[index])
+                .done()
+                .and_then([&](auto&& next) {
+                    return std::move(next).match(
+                        parley::handler<Filled>([&](auto&& e) {
+                            return parley::flow(std::move(e))
+                                .recv_then([&](auto&& got) {
+                                    std::printf(
+                                        "client: filled %u @ %u cents\n",
+                                        got.msg.qty, got.msg.price_cents);
+                                    ++index;
+                                    ++answered;
+                                    return parley::flow(std::move(got.next))
+                                        .done();
+                                })
+                                .transform([](auto&& n) {
+                                    return parley::again(std::move(n));
+                                });
+                        }),
+                        parley::handler<Rejected>([&](auto&& e) {
+                            return parley::flow(std::move(e))
+                                .recv_then([&](auto&& got) {
+                                    std::printf("client: rejected: %s\n",
+                                                got.msg.text.c_str());
+                                    ++index;
+                                    ++answered;
+                                    return parley::flow(std::move(got.next))
+                                        .done();
+                                })
+                                .transform([](auto&& n) {
+                                    return parley::again(std::move(n));
+                                });
+                        }),
+                        parley::handler<Closed>([&](auto&&) {
+                            std::printf(
+                                "client: venue closed the session\n");
+                            return parley::done(answered);
+                        }));
                 });
-        });
+        }));
     return r ? r.value() : -5;
 }
 
@@ -156,12 +167,10 @@ int main() {
 
     const NewOrder orders[3] = {{"ACME", 10}, {"NOPE", 5}, {"ACME", 3}};
     const int answered = run_client(std::move(client), orders, 3);
-    if (!check(answered == 2, "client answered 2 orders then closed")) {
-        return 1;
-    }
+    if (answered != 2) return 1;
 
     venue_thread.join();
-    if (!check(venue_result == 3, "venue saw 3 orders")) return 1;
+    if (venue_result != 3) return 1;
     std::printf("order_protocol ok\n");
     return 0;
 }

@@ -1,7 +1,8 @@
 // Ping-pong: the smallest recursive protocol. One side
 // sends Ping and receives Pong forever; the dual side does
-// the opposite. Shows rec/var recursion and make_pair
-// deriving the peer endpoint automatically.
+// the opposite. Shows rec/var recursion, make_pair deriving
+// the peer endpoint automatically, and flow chains carrying
+// each round without per-step error checks.
 
 #include <parley/parley.hxx>
 
@@ -27,11 +28,6 @@ namespace {
 using ping_pong = parley::rec<
     Loop, parley::send<Ping, parley::recv<Pong, parley::var<Loop>>>>;
 
-bool check(bool ok, const char* what) {
-    if (!ok) std::printf("ping_pong: %s failed\n", what);
-    return ok;
-}
-
 }  // namespace
 
 int main() {
@@ -40,17 +36,20 @@ int main() {
     auto b_ep = std::move(b);
 
     for (std::uint32_t i = 0; i < 3; ++i) {
-        auto sent = std::move(a_ep).send(Ping{i});
-        if (!check(sent.has_value(), "send Ping")) return 1;
-        auto got = std::move(b_ep).recv();
-        if (!check(got.has_value(), "recv Ping")) return 1;
-        std::printf("b received Ping(%u)\n", got.value().msg.n);
-        auto replied = std::move(got).value().next.send(Pong{i * 10});
-        if (!check(replied.has_value(), "send Pong")) return 1;
-        auto back = std::move(sent).value().recv();
-        if (!check(back.has_value(), "recv Pong")) return 1;
-        std::printf("a received Pong(%u)\n", back.value().msg.n);
-        a_ep = std::move(back).value().next;
+        auto sent = parley::flow(std::move(a_ep)).send(Ping{i}).done();
+        if (!sent) return 1;
+        auto got = parley::flow(std::move(b_ep)).recv();
+        if (!got) return 1;
+        auto received = std::move(got).value();
+        std::printf("b received Ping(%u)\n", received.msg.n);
+        auto replied =
+            parley::flow(std::move(received.next)).send(Pong{i * 10}).done();
+        if (!replied) return 1;
+        auto back = parley::flow(std::move(sent).value()).recv();
+        if (!back) return 1;
+        auto pong = std::move(back).value();
+        std::printf("a received Pong(%u)\n", pong.msg.n);
+        a_ep = std::move(pong.next);
         b_ep = std::move(replied).value();
     }
     std::printf("ping_pong ok\n");

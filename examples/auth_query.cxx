@@ -1,15 +1,14 @@
 // Auth + query loop: a client authenticates, then issues
 // queries until it selects Quit. Shows seq composition,
-// select/offer choice, recursion, struct codecs, and a
-// server running on its own thread, driven by the O(1)-stack
-// loop driver.
+// select/offer choice, recursion, struct codecs, flow
+// chains, and a server running on its own thread, driven
+// by the O(1)-stack loop driver with a body wrapper.
 
 #include <parley/parley.hxx>
 
 #include <cstdio>
 #include <string>
 #include <thread>
-#include <type_traits>
 
 namespace {
 
@@ -55,37 +54,31 @@ using client_proto = parley::seq<
 // with the query count.
 template <class EP>
 int serve(EP&& ep) {
-    using outcome = parley::loop_outcome<std::decay_t<EP>, int>;
     int served = 0;
     auto r = parley::loop(
         std::move(ep),
-        [&served](auto&& ep) -> parley::result<outcome> {
+        parley::body<int>([&served](auto&& ep) {
             return std::move(ep).match(
-                [&served](auto&& alt) -> parley::result<outcome> {
-                    using Alt = std::decay_t<decltype(alt)>;
-                    if constexpr (std::is_same_v<typename Alt::label,
-                                                 Query>) {
-                        auto req = std::move(alt.endpoint).recv();
-                        if (!req) return req.error_info();
-                        const std::string text = req.value().msg.text;
-                        std::printf("server: query '%s'\n", text.c_str());
-                        auto resp = std::move(req).value().next.send(
-                            Response{"rows for " + text});
-                        if (!resp) return resp.error_info();
-                        ++served;
-                        return parley::again(std::move(resp).value());
-                    } else {
-                        std::printf("server: client quit\n");
-                        return parley::done(served);
-                    }
-                });
-        });
+                parley::handler<Query>([&served](auto&& e) {
+                    return parley::flow(std::move(e))
+                        .recv_then([&served](auto&& got) {
+                            std::printf("server: query '%s'\n",
+                                        got.msg.text.c_str());
+                            ++served;
+                            return parley::flow(std::move(got.next))
+                                .send(Response{"rows for " + got.msg.text})
+                                .done();
+                        })
+                        .transform([](auto&& next) {
+                            return parley::again(std::move(next));
+                        });
+                }),
+                parley::handler<Quit>([&served](auto&&) {
+                    std::printf("server: client quit\n");
+                    return parley::done(served);
+                }));
+        }));
     return r ? r.value() : -3;
-}
-
-bool check(bool ok, const char* what) {
-    if (!ok) std::printf("auth_query: %s failed\n", what);
-    return ok;
 }
 
 }  // namespace
@@ -95,42 +88,41 @@ int main() {
 
     int served = -99;
     std::thread server_thread([server = std::move(server), &served]() mutable {
-        auto auth = std::move(server).recv();
+        auto auth = parley::flow(std::move(server)).recv_then(
+            [](auto&& got) {
+                std::printf("server: auth from %s\n", got.msg.user.c_str());
+                return parley::flow(std::move(got.next))
+                    .send(Welcome{42})
+                    .done();
+            });
         if (!auth) {
             served = -1;
             return;
         }
-        std::printf("server: auth from %s\n", auth.value().msg.user.c_str());
-        auto welcomed = std::move(auth).value().next.send(Welcome{42});
-        if (!welcomed) {
-            served = -2;
-            return;
-        }
-        served = serve(std::move(welcomed).value());
+        served = serve(std::move(auth).value());
     });
 
-    auto c1 = std::move(client).send(Auth{"reim"});
-    if (!check(c1.has_value(), "send Auth")) return 1;
-    auto c2 = std::move(c1).value().recv();
-    if (!check(c2.has_value(), "recv Welcome")) return 1;
-    std::printf("client: welcome, session %u\n", c2.value().msg.session);
+    auto welcome = parley::flow(std::move(client)).send(Auth{"reim"}).recv();
+    if (!welcome) return 1;
+    auto welcomed = std::move(welcome).value();
+    std::printf("client: welcome, session %u\n", welcomed.msg.session);
 
-    auto client_ep = std::move(c2).value().next;
+    auto client_ep = std::move(welcomed.next);
     for (const char* q : {"SELECT 1", "SELECT 2"}) {
-        auto sel = std::move(client_ep).select(Query{});
-        if (!check(sel.has_value(), "select Query")) return 1;
-        auto sent = std::move(sel).value().send(Request{q});
-        if (!check(sent.has_value(), "send Request")) return 1;
-        auto resp = std::move(sent).value().recv();
-        if (!check(resp.has_value(), "recv Response")) return 1;
-        std::printf("client: response '%s'\n", resp.value().msg.rows.c_str());
-        client_ep = std::move(resp).value().next;
+        auto resp = parley::flow(std::move(client_ep))
+                        .select(Query{})
+                        .send(Request{q})
+                        .recv();
+        if (!resp) return 1;
+        auto got = std::move(resp).value();
+        std::printf("client: response '%s'\n", got.msg.rows.c_str());
+        client_ep = std::move(got.next);
     }
-    auto quit = std::move(client_ep).select(Quit{});
-    if (!check(quit.has_value(), "select Quit")) return 1;
+    auto quit = parley::flow(std::move(client_ep)).select(Quit{}).done();
+    if (!quit) return 1;
 
     server_thread.join();
-    if (!check(served == 2, "server served 2 queries")) return 1;
+    if (served != 2) return 1;
     std::printf("auth_query ok\n");
     return 0;
 }
