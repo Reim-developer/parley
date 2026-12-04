@@ -58,10 +58,14 @@
 // A specialization providing only encode()/decode() keeps
 // working; the endpoint falls back to encode().
 
+#include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <parley/result.hxx>
@@ -368,6 +372,49 @@ struct codec<std::vector<std::uint8_t>> {
     static result<std::vector<std::uint8_t>> decode(
         const std::uint8_t* data, std::size_t size) {
         return std::vector<std::uint8_t>(data, data + size);
+    }
+};
+
+// std::vector<T>: a 4-byte little-endian element count,
+// then each element as a framed field. Decoding rejects a
+// count whose fields cannot fit, any truncated field, and
+// trailing bytes. (std::vector<std::uint8_t> above encodes
+// as raw bytes instead.)
+template <class T>
+struct codec<std::vector<T>> {
+    static void encode_into(const std::vector<T>& value,
+                            std::vector<std::uint8_t>& out) {
+        detail::append_le(out, value.size(), 4);
+        for (const T& element : value) {
+            detail::encode_field(element, out);
+        }
+    }
+
+    static std::vector<std::uint8_t> encode(const std::vector<T>& value) {
+        std::vector<std::uint8_t> out;
+        encode_into(value, out);
+        return out;
+    }
+
+    static result<std::vector<T>> decode(const std::uint8_t* data,
+                                         std::size_t size) {
+        if (size < 4) return error::decode_failed;
+        const std::uint32_t count =
+            static_cast<std::uint32_t>(detail::read_le(data, 4));
+        // Every field carries at least its 4-byte prefix.
+        if (count > (size - 4) / 4) return error::decode_failed;
+        std::vector<T> value;
+        value.reserve(count);
+        std::size_t pos = 4;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            T element{};
+            if (!detail::decode_field_into(data, size, pos, element)) {
+                return error::decode_failed;
+            }
+            value.push_back(std::move(element));
+        }
+        if (pos != size) return error::decode_failed;
+        return value;
     }
 };
 

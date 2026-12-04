@@ -365,4 +365,55 @@ TEST(StructCodec, EmptyStructRoundTrips) {
     EXPECT_FALSE(bad.has_value());
 }
 
+TEST(VectorCodec, RoundTrips) {
+    using V = std::vector<std::uint32_t>;
+    EXPECT_EQ(round_trip<V>(V{}), V{});
+    EXPECT_EQ(round_trip<V>(V{1}), (V{1}));
+    EXPECT_EQ(round_trip<V>(V{1, 2, 3, 4000000000u}),
+              (V{1, 2, 3, 4000000000u}));
+
+    using VS = std::vector<std::string>;
+    EXPECT_EQ(round_trip<VS>(VS{"a", "", "gamma"}),
+              (VS{"a", "", "gamma"}));
+
+    // Nested vectors compose through field framing.
+    using VV = std::vector<std::vector<std::uint16_t>>;
+    EXPECT_EQ(round_trip<VV>(VV{{1, 2}, {}, {3}}), (VV{{1, 2}, {}, {3}}));
+}
+
+TEST(VectorCodec, HostileInputRejected) {
+    using V = std::vector<std::uint32_t>;
+    const auto bytes = parley::codec<V>::encode(V{1, 2, 3});
+
+    // Truncated last field.
+    EXPECT_FALSE(
+        parley::codec<V>::decode(bytes.data(), bytes.size() - 1));
+    // Count larger than the fields present.
+    auto big_count = bytes;
+    big_count[0] = 200;
+    EXPECT_FALSE(
+        parley::codec<V>::decode(big_count.data(), big_count.size()));
+    // Count that cannot fit in the remaining bytes at all.
+    std::vector<std::uint8_t> huge(4, 0xff);
+    EXPECT_FALSE(parley::codec<V>::decode(huge.data(), huge.size()));
+    // Trailing byte.
+    auto trailing = bytes;
+    trailing.push_back(0);
+    EXPECT_FALSE(
+        parley::codec<V>::decode(trailing.data(), trailing.size()));
+    // Shorter than the count prefix.
+    EXPECT_FALSE(parley::codec<V>::decode(bytes.data(), 3));
+    // Element field length overruns the buffer.
+    auto bad_field = bytes;
+    bad_field[4] = 0xff;
+    EXPECT_FALSE(
+        parley::codec<V>::decode(bad_field.data(), bad_field.size()));
+}
+
+TEST(VectorCodec, ByteVectorStaysRaw) {
+    // vector<uint8_t> keeps its raw-bytes encoding: no count.
+    const std::vector<std::uint8_t> in{9, 8, 7};
+    EXPECT_EQ(parley::codec<std::vector<std::uint8_t>>::encode(in), in);
+}
+
 }  // namespace
