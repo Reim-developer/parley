@@ -4,7 +4,7 @@
 // protocols merge the two branches without a selection
 // frame: the Decision message itself carries the outcome.
 // Each role runs on its own thread over the in-memory
-// hub.
+// hub, sequenced with mp_flow chains.
 
 #include <parley/parley.hxx>
 
@@ -94,63 +94,58 @@ namespace {
 
 template <class Ep>
 parley::result<int> run_participant(Ep ep, const char* name, bool vote) {
-    auto prepare = std::move(ep).template recv_from<Coordinator>();
-    if (!prepare) return prepare.error_info();
-    std::printf("%s: prepare %u, voting %s\n", name,
-                prepare.value().msg.txid, vote ? "yes" : "no");
-    auto voted = std::move(prepare).value().next.template send_to<
-        Coordinator>(Vote{prepare.value().msg.txid, vote});
-    if (!voted) return voted.error_info();
-    auto decision = std::move(voted).value().template recv_from<
-        Coordinator>();
-    if (!decision) return decision.error_info();
+    auto step = parley::mp_flow(std::move(ep)).recv_then(
+        Coordinator{}, [name, vote](auto&& got) {
+            std::printf("%s: prepare %u, voting %s\n", name, got.msg.txid,
+                        vote ? "yes" : "no");
+            return parley::mp_flow(std::move(got.next))
+                .send_to(Coordinator{}, Vote{got.msg.txid, vote})
+                .recv_from(Coordinator{});
+        });
+    if (!step) return step.error_info();
+    auto decision = std::move(step).value();
     std::printf("%s: decision committed=%d\n", name,
-                decision.value().msg.committed ? 1 : 0);
-    auto acked = std::move(decision).value().next.template send_to<
-        Coordinator>(Ack{decision.value().msg.txid});
+                decision.msg.committed ? 1 : 0);
+    auto acked = parley::mp_flow(std::move(decision.next))
+                     .send_to(Coordinator{}, Ack{decision.msg.txid})
+                     .done();
     if (!acked) return acked.error_info();
-    return decision.value().msg.committed ? 1 : 0;
+    return decision.msg.committed ? 1 : 0;
 }
 
 parley::result<int> run_coordinator(coordinator_ep ep) {
-    auto p1 = std::move(ep).send_to<ParticipantA>(Prepare{5});
-    if (!p1) return p1.error_info();
-    auto p2 = std::move(p1).value().send_to<ParticipantB>(Prepare{5});
-    if (!p2) return p2.error_info();
-    auto v1 = std::move(p2).value().recv_from<ParticipantA>();
-    if (!v1) return v1.error_info();
-    auto v2 = std::move(v1).value().next.recv_from<ParticipantB>();
-    if (!v2) return v2.error_info();
-    std::printf("coordinator: votes %d %d\n", v1.value().msg.yes ? 1 : 0,
-                v2.value().msg.yes ? 1 : 0);
-    const bool commit = v1.value().msg.yes && v2.value().msg.yes;
+    auto v1_step = parley::mp_flow(std::move(ep))
+                       .send_to(ParticipantA{}, Prepare{5})
+                       .send_to(ParticipantB{}, Prepare{5})
+                       .recv_from(ParticipantA{});
+    if (!v1_step) return v1_step.error_info();
+    auto v1 = std::move(v1_step).value();
+    auto v2_step = parley::mp_flow(std::move(v1.next)).recv_from(ParticipantB{});
+    if (!v2_step) return v2_step.error_info();
+    auto v2 = std::move(v2_step).value();
+    std::printf("coordinator: votes %d %d\n", v1.msg.yes ? 1 : 0,
+                v2.msg.yes ? 1 : 0);
+    const bool commit = v1.msg.yes && v2.msg.yes;
+    auto finish = [commit](auto&& sel) {
+        return parley::mp_flow(std::move(sel))
+            .send_to(ParticipantA{}, Decision{5, commit})
+            .send_to(ParticipantB{}, Decision{5, commit})
+            .recv_then(ParticipantA{}, [](auto&& a1) {
+                return parley::mp_flow(std::move(a1.next))
+                    .recv_from(ParticipantB{});
+            });
+    };
     if (commit) {
-        auto sel = std::move(v2).value().next.select<Commit>();
+        auto sel = parley::mp_flow(std::move(v2.next)).select(Commit{}).done();
         if (!sel) return sel.error_info();
-        auto d1 = std::move(sel).value().send_to<ParticipantA>(
-            Decision{5, true});
-        if (!d1) return d1.error_info();
-        auto d2 = std::move(d1).value().send_to<ParticipantB>(
-            Decision{5, true});
-        if (!d2) return d2.error_info();
-        auto a1 = std::move(d2).value().recv_from<ParticipantA>();
-        if (!a1) return a1.error_info();
-        auto a2 = std::move(a1).value().next.recv_from<ParticipantB>();
-        if (!a2) return a2.error_info();
+        auto done = finish(std::move(sel).value());
+        if (!done) return done.error_info();
         return 1;
     }
-    auto sel = std::move(v2).value().next.select<Abort>();
+    auto sel = parley::mp_flow(std::move(v2.next)).select(Abort{}).done();
     if (!sel) return sel.error_info();
-    auto d1 = std::move(sel).value().send_to<ParticipantA>(
-        Decision{5, false});
-    if (!d1) return d1.error_info();
-    auto d2 = std::move(d1).value().send_to<ParticipantB>(
-        Decision{5, false});
-    if (!d2) return d2.error_info();
-    auto a1 = std::move(d2).value().recv_from<ParticipantA>();
-    if (!a1) return a1.error_info();
-    auto a2 = std::move(a1).value().next.recv_from<ParticipantB>();
-    if (!a2) return a2.error_info();
+    auto done = finish(std::move(sel).value());
+    if (!done) return done.error_info();
     return 0;
 }
 

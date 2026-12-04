@@ -179,6 +179,16 @@ public:
         return Chain{result<EP>{std::move(std::get<1>(state_))}};
     }
 
+    // The step as a plain result: a retryable step becomes
+    // the would_block error (the retained endpoint is
+    // dropped; use retry() to keep it).
+    ::parley::result<T> to_result() && {
+        if (has_value()) {
+            return ::parley::result<T>{std::move(std::get<0>(state_))};
+        }
+        return ::parley::result<T>{error_info()};
+    }
+
     // Maps the value; retryable and failed steps pass
     // through unchanged.
     template <class F>

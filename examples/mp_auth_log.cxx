@@ -96,124 +96,113 @@ struct parley::codec<LogEntry>
 namespace {
 
 parley::result<int> run_client(client_ep ep) {
-    auto sent = std::move(ep).send_to<Server>(Auth{"ada"});
-    if (!sent) return sent.error_info();
-    auto welcomed = std::move(sent).value().recv_from<Server>();
+    auto welcomed = parley::mp_flow(std::move(ep))
+                        .send_to(Server{}, Auth{"reim"})
+                        .recv_from(Server{});
     if (!welcomed) return welcomed.error_info();
-    std::printf("client: session %u\n", welcomed.value().msg.session);
+    auto welcome = std::move(welcomed).value();
+    std::printf("client: session %u\n", welcome.msg.session);
     int queries = 0;
     return parley::loop(
-        std::move(welcomed).value().next,
-        [&queries](auto&& at_select)
-            -> parley::result<
-                parley::loop_outcome<std::decay_t<decltype(at_select)>,
-                                     int>> {
-            using ep_t = std::decay_t<decltype(at_select)>;
+        std::move(welcome.next),
+        parley::body<int>([&queries](auto&& at_select) {
+            using loop_ep = std::decay_t<decltype(at_select)>;
+            using outcome = parley::loop_outcome<loop_ep, int>;
             if (queries == 3) {
-                auto q = std::move(at_select).template select<Quit>();
-                if (!q) return q.error_info();
-                auto bye = std::move(q).value().template send_to<Server>(
-                    Bye{static_cast<std::uint32_t>(queries)});
-                if (!bye) return bye.error_info();
-                return parley::done(queries);
+                return parley::mp_flow(std::move(at_select))
+                    .select(Quit{})
+                    .send_to(Server{},
+                             Bye{static_cast<std::uint32_t>(queries)})
+                    .done()
+                    .transform([queries](auto&&) {
+                        return outcome{parley::done(queries)};
+                    });
             }
             ++queries;
-            auto q = std::move(at_select).template select<Query>();
-            if (!q) return q.error_info();
-            auto req = std::move(q).value().template send_to<Server>(
-                Request{"select " + std::to_string(queries)});
-            if (!req) return req.error_info();
-            auto resp = std::move(req).value().template recv_from<Server>();
-            if (!resp) return resp.error_info();
-            std::printf("client: %s -> %s\n",
-                        ("select " + std::to_string(queries)).c_str(),
-                        resp.value().msg.rows.c_str());
-            return parley::again<ep_t>(std::move(resp).value().next);
-        });
+            return parley::mp_flow(std::move(at_select))
+                .select(Query{})
+                .send_to(Server{},
+                         Request{"select " + std::to_string(queries)})
+                .recv_then(Server{}, [queries](auto&& resp) {
+                    std::printf("client: %s -> %s\n",
+                                ("select " + std::to_string(queries)).c_str(),
+                                resp.msg.rows.c_str());
+                    return parley::mp_flow(std::move(resp.next)).done();
+                })
+                .transform([](auto&& next) {
+                    return outcome{parley::again(std::move(next))};
+                })
+                .to_result();
+        }));
 }
 
 parley::result<int> run_server(server_ep ep) {
-    auto auth = std::move(ep).recv_from<Client>();
-    if (!auth) return auth.error_info();
-    std::printf("server: auth from %s\n", auth.value().msg.user.c_str());
-    auto welcomed = std::move(auth).value().next.send_to<Client>(
-        Welcome{42});
+    auto welcomed = parley::mp_flow(std::move(ep)).recv_then(
+        Client{}, [](auto&& auth) {
+            std::printf("server: auth from %s\n", auth.msg.user.c_str());
+            return parley::mp_flow(std::move(auth.next))
+                .send_to(Client{}, Welcome{42})
+                .done();
+        });
     if (!welcomed) return welcomed.error_info();
     int served = 0;
     return parley::loop(
         std::move(welcomed).value(),
-        [&served](auto&& at_offer)
-            -> parley::result<
-                parley::loop_outcome<std::decay_t<decltype(at_offer)>,
-                                     int>> {
-            using ep_t = std::decay_t<decltype(at_offer)>;
+        parley::body<int>([&served](auto&& at_offer) {
             return std::move(at_offer).match(
-                parley::handler<Query>([&](auto&& ep)
-                                           -> parley::result<
-                                               parley::loop_outcome<ep_t,
-                                                                    int>> {
-                    auto req = std::move(ep).template recv_from<Client>();
-                    if (!req) return req.error_info();
-                    ++served;
-                    auto logged = std::move(req)
-                                      .value()
-                                      .next.template send_to<Logger>(
-                                          LogEntry{req.value().msg.text});
-                    if (!logged) return logged.error_info();
-                    auto resp = std::move(logged)
-                                    .value()
-                                    .template send_to<Client>(
-                                        Response{"rows for " +
-                                                 req.value().msg.text});
-                    if (!resp) return resp.error_info();
-                    return parley::again<ep_t>(std::move(resp).value());
+                parley::handler<Query>([&served](auto&& ep) {
+                    return parley::mp_flow(std::move(ep))
+                        .recv_then(Client{}, [&served](auto&& req) {
+                            ++served;
+                            return parley::mp_flow(std::move(req.next))
+                                .send_to(Logger{}, LogEntry{req.msg.text})
+                                .send_to(Client{},
+                                         Response{"rows for " + req.msg.text})
+                                .done();
+                        })
+                        .transform([](auto&& next) {
+                            return parley::again(std::move(next));
+                        });
                 }),
-                parley::handler<Quit>([&](auto&& ep)
-                                          -> parley::result<
-                                              parley::loop_outcome<ep_t,
-                                                                   int>> {
-                    auto bye = std::move(ep).template recv_from<Client>();
-                    if (!bye) return bye.error_info();
-                    auto logged = std::move(bye)
-                                      .value()
-                                      .next.template send_to<Logger>(
-                                          LogEntry{"quit after " +
-                                                   std::to_string(
-                                                       bye.value().msg
-                                                           .queries)});
-                    if (!logged) return logged.error_info();
-                    return parley::done(served);
+                parley::handler<Quit>([&served](auto&& ep) {
+                    return parley::mp_flow(std::move(ep))
+                        .recv_then(Client{}, [&served](auto&& bye) {
+                            return parley::mp_flow(std::move(bye.next))
+                                .send_to(Logger{},
+                                         LogEntry{"quit after " +
+                                                  std::to_string(
+                                                      bye.msg.queries)})
+                                .done()
+                                .transform([served](auto&&) {
+                                    return parley::done(served);
+                                });
+                        });
                 }));
-        });
+        }));
 }
 
 parley::result<int> run_logger(logger_ep ep) {
     int entries = 0;
     return parley::loop(
         std::move(ep),
-        [&entries](auto&& at_recv)
-            -> parley::result<
-                parley::loop_outcome<std::decay_t<decltype(at_recv)>,
-                                     int>> {
-            using ep_t = std::decay_t<decltype(at_recv)>;
-            auto entry = std::move(at_recv).template recv_from<Server>();
-            if (!entry) return entry.error_info();
-            ++entries;
-            std::printf("logger: %s\n", entry.value().msg.text.c_str());
-            return std::move(entry).value().next.match(
-                parley::handler<Query>(
-                    [&](auto&& ep)
-                        -> parley::result<
-                            parley::loop_outcome<ep_t, int>> {
-                        return parley::again<ep_t>(std::move(ep));
-                    }),
-                parley::handler<Quit>(
-                    [&](auto&&)
-                        -> parley::result<
-                            parley::loop_outcome<ep_t, int>> {
-                        return parley::done(entries);
-                    }));
-        });
+        parley::body<int>([&entries](auto&& at_recv) {
+            return parley::mp_flow(std::move(at_recv))
+                .recv_then(Server{}, [&entries](auto&& entry) {
+                    ++entries;
+                    std::printf("logger: %s\n", entry.msg.text.c_str());
+                    return parley::mp_flow(std::move(entry.next)).done();
+                })
+                .transform([&entries](auto&& next) {
+                    return std::move(next).match(
+                        parley::handler<Query>([](auto&& ep) {
+                            return parley::again(std::move(ep));
+                        }),
+                        parley::handler<Quit>(
+                            [&entries](auto&&) {
+                                return parley::done(entries);
+                            }));
+                });
+        }));
 }
 
 }  // namespace

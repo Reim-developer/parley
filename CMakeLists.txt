@@ -185,7 +185,7 @@ endif()
 
 if(PARLEY_BUILD_EXAMPLES)
     find_package(Threads REQUIRED)
-    foreach(PARLEY_EXAMPLE auth_query ping_pong file_transfer order_protocol mp_auth_log mp_trade mp_two_phase)
+    foreach(PARLEY_EXAMPLE auth_query ping_pong file_transfer order_protocol mp_auth_log mp_trade mp_two_phase flow_tour)
         add_executable(parley_example_${PARLEY_EXAMPLE}
             examples/${PARLEY_EXAMPLE}.cxx)
         target_link_libraries(parley_example_${PARLEY_EXAMPLE}
