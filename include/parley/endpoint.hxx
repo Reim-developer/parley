@@ -393,21 +393,29 @@ PARLEY_DETAIL_NOINLINE result<void> core_send(endpoint_state<Transport>& state, 
                               context_u32(MaxFrame),
                               context_u32(codec_fixed_size_v<Msg>)};
         } else {
-            std::uint8_t stack_buf[128];
-            codec<Msg>::encode_fixed(msg, stack_buf);
-            return write_frame(state.transport, stack_buf,
-                               codec_fixed_size_v<Msg>);
+            std::uint8_t stack_buf[4 + 128];
+            store_le32(stack_buf,
+                       static_cast<std::uint32_t>(codec_fixed_size_v<Msg>));
+            codec<Msg>::encode_fixed(msg, stack_buf + 4);
+            return write_all(state.transport, stack_buf,
+                             4 + codec_fixed_size_v<Msg>);
         }
     } else {
+        // Reserve the 4-byte header, encode the payload
+        // after it, then write the whole frame in one call.
         state.encode_buf.clear();
+        state.encode_buf.resize(4);
         encode_into<Msg>(msg, state.encode_buf);
-        if (state.encode_buf.size() > MaxFrame) {
+        const std::size_t payload = state.encode_buf.size() - 4;
+        if (payload > MaxFrame) {
             return error_info{error::frame_too_large,
                               context_u32(MaxFrame),
-                              context_u32(state.encode_buf.size())};
+                              context_u32(payload)};
         }
-        return write_frame(state.transport, state.encode_buf.data(),
-                           state.encode_buf.size());
+        store_le32(state.encode_buf.data(),
+                   static_cast<std::uint32_t>(payload));
+        return write_all(state.transport, state.encode_buf.data(),
+                         state.encode_buf.size());
     }
 }
 
@@ -433,9 +441,10 @@ PARLEY_DETAIL_NOINLINE result<Msg> core_recv(endpoint_state<Transport>& state) {
 template <class Transport>
 PARLEY_DETAIL_NOINLINE result<void> core_send_index(endpoint_state<Transport>& state,
                              std::uint32_t index) {
-    std::uint8_t payload[4];
-    store_le32(payload, index);
-    return write_frame(state.transport, payload, 4);
+    std::uint8_t frame[8];
+    store_le32(frame, 4);
+    store_le32(frame + 4, index);
+    return write_all(state.transport, frame, 8);
 }
 
 template <class Transport, std::size_t MaxFrame>

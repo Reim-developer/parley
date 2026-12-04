@@ -91,17 +91,21 @@ result<void> write_all(Transport& t, const std::uint8_t* data,
     return {};
 }
 
+// Writes one frame as a single send_bytes call: header and
+// payload are assembled contiguously in `scratch` first.
 template <class Transport>
-result<void> write_frame(Transport& t, const std::uint8_t* payload,
-                         std::size_t size) {
+result<void> write_frame_scratch(Transport& t,
+                                 std::vector<std::uint8_t>& scratch,
+                                 const std::uint8_t* payload,
+                                 std::size_t size) {
     if (size > 0xffffffffu) {
         return error_info{error::frame_too_large, 0xffffffffu,
                           context_u32(size)};
     }
-    std::uint8_t header[4];
-    store_le32(header, static_cast<std::uint32_t>(size));
-    if (auto r = write_all(t, header, 4); !r) return r;
-    return write_all(t, payload, size);
+    scratch.resize(4 + size);
+    store_le32(scratch.data(), static_cast<std::uint32_t>(size));
+    if (size > 0) std::memcpy(scratch.data() + 4, payload, size);
+    return write_all(t, scratch.data(), scratch.size());
 }
 
 // Reads exactly `size` bytes, advancing `got` as bytes arrive

@@ -25,6 +25,7 @@ struct scripted_transport {
     int would_blocks = 0;
     std::size_t chunk = 0;
     bool would_block_after_chunk = false;
+    int send_calls = 0;
 
     scripted_transport() = default;
     explicit scripted_transport(std::vector<std::uint8_t> script)
@@ -32,6 +33,7 @@ struct scripted_transport {
 
     bool send_bytes(const std::uint8_t* data, std::size_t size) {
         if (fail_sends) return false;
+        ++send_calls;
         sent.insert(sent.end(), data, data + size);
         return true;
     }
@@ -200,6 +202,50 @@ TEST(Errors, ValidFrameAfterHostileLengthIsNotRead) {
     auto r = std::move(ep).recv();
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error(), parley::error::frame_too_large);
+}
+
+TEST(Errors, OneSendCallPerFrame) {
+    // A frame (header + payload) is written with a single
+    // send_bytes call, on both the fixed-size and the
+    // buffered encode paths, and for branch selections.
+    std::vector<std::uint8_t> wire;
+    struct counting_transport {
+        std::vector<std::uint8_t>* sink;
+        int* calls;
+        bool send_bytes(const std::uint8_t* data, std::size_t size) {
+            ++*calls;
+            sink->insert(sink->end(), data, data + size);
+            return true;
+        }
+        parley::recv_outcome recv_bytes(std::uint8_t*, std::size_t) {
+            return {parley::recv_status::closed, 0};
+        }
+    };
+    int calls = 0;
+    {
+        parley::endpoint<parley::send<std::string>, counting_transport> ep{
+            counting_transport{&wire, &calls}};
+        auto r = std::move(ep).send(std::string("payload"));
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(calls, 1);
+        EXPECT_EQ(wire.size(), 11u);
+    }
+    {
+        parley::endpoint<parley::send<std::uint32_t>, counting_transport> ep{
+            counting_transport{&wire, &calls}};
+        auto r = std::move(ep).send(std::uint32_t{7});
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(calls, 2);
+    }
+    {
+        using proto = parley::select<parley::branch<Yes, parley::end>,
+                                     parley::branch<No, parley::end>>;
+        parley::endpoint<proto, counting_transport> ep{
+            counting_transport{&wire, &calls}};
+        auto r = std::move(ep).select(No{});
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(calls, 3);
+    }
 }
 
 TEST(WouldBlock, RecvRetriesWithoutConsuming) {
