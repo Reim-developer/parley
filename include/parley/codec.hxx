@@ -309,6 +309,32 @@ struct pair_fixed<A, B, true> {
 template <class A, class B>
 struct pair_fixed<A, B, false> {};
 
+template <bool Fixed, class... Ts>
+struct tuple_fixed;
+
+template <class... Ts>
+struct tuple_fixed<true, Ts...> {
+    static constexpr std::size_t encoded_size =
+        ((4 + codec_fixed_size_v<Ts>) + ... + std::size_t{0});
+
+    static void encode_fixed(const std::tuple<Ts...>& value,
+                             std::uint8_t* out) {
+        std::size_t at = 0;
+        auto one = [&](const auto& element) {
+            using E = std::decay_t<decltype(element)>;
+            store_le(out + at, codec_fixed_size_v<E>, 4);
+            at += 4;
+            codec<E>::encode_fixed(element, out + at);
+            at += codec_fixed_size_v<E>;
+        };
+        std::apply([&](const Ts&... elements) { (one(elements), ...); },
+                   value);
+    }
+};
+
+template <class... Ts>
+struct tuple_fixed<false, Ts...> {};
+
 // --- built-in codec implementations -------------------------------
 
 template <class T>
@@ -640,6 +666,44 @@ struct codec<std::pair<A, B>>
             return error::decode_failed;
         }
         if (pos != size) return error::decode_failed;
+        return value;
+    }
+};
+
+// std::tuple<Ts...>: one framed field per element, in
+// order. Fixed-size when every element codec is.
+template <class... Ts>
+struct codec<std::tuple<Ts...>>
+    : detail::tuple_fixed<(detail::codec_is_fixed_v<Ts> && ...), Ts...> {
+    static void encode_into(const std::tuple<Ts...>& value,
+                            std::vector<std::uint8_t>& out) {
+        std::apply(
+            [&](const Ts&... elements) {
+                (detail::encode_field(elements, out), ...);
+            },
+            value);
+    }
+
+    static std::vector<std::uint8_t> encode(
+        const std::tuple<Ts...>& value) {
+        std::vector<std::uint8_t> out;
+        encode_into(value, out);
+        return out;
+    }
+
+    static result<std::tuple<Ts...>> decode(const std::uint8_t* data,
+                                            std::size_t size) {
+        std::tuple<Ts...> value{};
+        std::size_t pos = 0;
+        static_cast<void>(data);
+        const bool ok = std::apply(
+            [&](Ts&... elements) {
+                return (detail::decode_field_into(data, size, pos,
+                                                  elements) &&
+                        ...);
+            },
+            value);
+        if (!ok || pos != size) return error::decode_failed;
         return value;
     }
 };

@@ -565,4 +565,42 @@ TEST(PairCodec, HostileInputRejected) {
     EXPECT_FALSE(parley::codec<P>::decode(bad.data(), bad.size()));
 }
 
+TEST(TupleCodec, RoundTrips) {
+    using T = std::tuple<std::uint32_t, std::string, double>;
+    EXPECT_EQ(round_trip<T>(T{7, "seven", 0.5}), (T{7, "seven", 0.5}));
+
+    using T0 = std::tuple<>;
+    EXPECT_EQ(round_trip<T0>(T0{}), T0{});
+
+    using T1 = std::tuple<std::vector<std::uint16_t>>;
+    EXPECT_EQ(round_trip<T1>(T1{{4, 5}}), (T1{{4, 5}}));
+}
+
+TEST(TupleCodec, FixedSizeWhenAllFixed) {
+    using T = std::tuple<std::uint32_t, std::uint8_t, bool>;
+    static_assert(parley::detail::codec_is_fixed_v<T>);
+    static_assert(parley::detail::codec_fixed_size_v<T> == 18);
+    static_assert(!parley::detail::codec_is_fixed_v<
+                  std::tuple<int, std::string>>);
+
+    const T in{9, 3, true};
+    std::uint8_t fixed[18] = {};
+    parley::codec<T>::encode_fixed(in, fixed);
+    const auto bytes = parley::codec<T>::encode(in);
+    EXPECT_TRUE(std::equal(bytes.begin(), bytes.end(), fixed));
+}
+
+TEST(TupleCodec, HostileInputRejected) {
+    using T = std::tuple<std::uint32_t, std::string>;
+    const auto bytes = parley::codec<T>::encode(T{1, "x"});
+    EXPECT_FALSE(parley::codec<T>::decode(bytes.data(), bytes.size() - 1));
+    auto trailing = bytes;
+    trailing.push_back(0);
+    EXPECT_FALSE(
+        parley::codec<T>::decode(trailing.data(), trailing.size()));
+    auto bad = bytes;
+    bad[8] = 0xff;  // second field's length prefix
+    EXPECT_FALSE(parley::codec<T>::decode(bad.data(), bad.size()));
+}
+
 }  // namespace
