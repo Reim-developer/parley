@@ -514,12 +514,15 @@ public:
         // Guarded by the head kind so that exactly one
         // curated diagnostic fires: on a non-send head the
         // assert_send_head message carries it, on a send
-        // head with the wrong type this one does. Unguarded,
-        // some compilers report the type mismatch on an
-        // ended protocol instead of "protocol has ended".
+        // head with an unsuitable type this one does.
+        // Unguarded, some compilers report the type mismatch
+        // on an ended protocol instead of "protocol has
+        // ended". The argument may be any type constructible
+        // to the protocol's message type (e.g. a string
+        // literal for send<std::string>).
         static_assert(
             detail::head_kind_v<P> != detail::head_kind::send ||
-                std::is_same_v<std::decay_t<Msg>, detail::head_msg_t<P>>,
+                std::is_constructible_v<detail::head_msg_t<P>, Msg&&>,
             "parley: wrong message type for send; the protocol's next "
             "send carries a different type");
         detail::assert_message_codec<detail::head_msg_t<P>>();
@@ -528,14 +531,26 @@ public:
         // The if constexpr keeps a mismatched Msg from
         // cascading into encode() conversion errors after
         // the curated asserts above have fired.
-        if constexpr (std::is_same_v<std::decay_t<Msg>,
-                                     detail::head_msg_t<P>> &&
-                      detail::has_codec_v<detail::head_msg_t<P>>) {
-            if (auto r = detail::core_send<Transport,
-                                           detail::head_msg_t<P>,
-                                           MaxFrame>(state_, msg);
-                !r) {
-                return r.error_info();
+        if constexpr (detail::has_codec_v<detail::head_msg_t<P>> &&
+                      std::is_constructible_v<detail::head_msg_t<P>,
+                                              Msg&&>) {
+            if constexpr (std::is_same_v<std::decay_t<Msg>,
+                                         detail::head_msg_t<P>>) {
+                if (auto r = detail::core_send<Transport,
+                                               detail::head_msg_t<P>,
+                                               MaxFrame>(state_, msg);
+                    !r) {
+                    return r.error_info();
+                }
+            } else {
+                detail::head_msg_t<P> converted(std::forward<Msg>(msg));
+                if (auto r = detail::core_send<Transport,
+                                               detail::head_msg_t<P>,
+                                               MaxFrame>(state_,
+                                                         converted);
+                    !r) {
+                    return r.error_info();
+                }
             }
         }
         return take_next<detail::next_t<P>>();

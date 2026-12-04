@@ -150,6 +150,21 @@ TEST(Endpoint, TaggedHandlersFlattenResults) {
     EXPECT_EQ(r.value(), 7);
 }
 
+TEST(Endpoint, SendAcceptsConstructibleArgument) {
+    auto [a, b] = parley::make_pair<
+        parley::seq<parley::send<std::string>, parley::send<std::uint32_t>>>();
+    auto s1 = std::move(a).send("hello");
+    ASSERT_TRUE(s1);
+    auto s2 = std::move(s1).value().send(42);
+    ASSERT_TRUE(s2);
+    auto r1 = std::move(b).recv();
+    ASSERT_TRUE(r1);
+    EXPECT_EQ(r1.value().msg, "hello");
+    auto r2 = std::move(r1).value().next.recv();
+    ASSERT_TRUE(r2);
+    EXPECT_EQ(r2.value().msg, 42u);
+}
+
 TEST(Endpoint, AuthQueryLoopWithRecursion) {
     auto [client, server] = parley::make_pair<client_proto>();
 
