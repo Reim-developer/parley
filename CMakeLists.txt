@@ -112,6 +112,9 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(no_codec_recv
         no_codec_recv.cxx
         "parley: no codec for message type")
+    parley_compile_fail_test(handler_missing_branch
+        handler_missing_branch.cxx
+        "parley: offer handler missing")
 endif()
 
 if(PARLEY_BUILD_EXAMPLES)

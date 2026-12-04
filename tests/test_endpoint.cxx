@@ -112,6 +112,44 @@ TEST(Endpoint, AndThenChainsOperations) {
     EXPECT_EQ(r.value(), 4u);
 }
 
+TEST(Endpoint, TaggedHandlers) {
+    using proto = parley::select<parley::branch<Query, parley::end>,
+                                 parley::branch<Quit, parley::end>>;
+    auto [client, server] = parley::make_pair<proto>();
+    auto sel = std::move(client).select(Query{});
+    ASSERT_TRUE(sel);
+    auto r = std::move(server).match(
+        parley::handler<Query>([](auto&& ep) {
+            (void)ep;
+            return 1;
+        }),
+        parley::handler<Quit>([](auto&& ep) {
+            (void)ep;
+            return 2;
+        }));
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r.value(), 1);
+}
+
+TEST(Endpoint, TaggedHandlersFlattenResults) {
+    using proto = parley::select<parley::branch<Query, parley::end>,
+                                 parley::branch<Quit, parley::end>>;
+    auto [client, server] = parley::make_pair<proto>();
+    auto sel = std::move(client).select(Quit{});
+    ASSERT_TRUE(sel);
+    auto r = std::move(server).match(
+        parley::handler<Query>([](auto&& ep) -> parley::result<int> {
+            (void)ep;
+            return parley::error::decode_failed;
+        }),
+        parley::handler<Quit>([](auto&& ep) -> parley::result<int> {
+            (void)ep;
+            return 7;
+        }));
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r.value(), 7);
+}
+
 TEST(Endpoint, AuthQueryLoopWithRecursion) {
     auto [client, server] = parley::make_pair<client_proto>();
 

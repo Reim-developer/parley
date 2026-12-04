@@ -66,6 +66,30 @@ struct received {
     Endpoint next;
 };
 
+// A branch handler for match(), tagged with its label:
+//
+//     ep.match(parley::handler<Query>([](auto&& ep) { ... }),
+//              parley::handler<Quit>([](auto&& ep) { ... }));
+//
+// The function receives the branch endpoint directly.
+// Coverage is checked at compile time exactly as with a
+// single visitor.
+template <class Label, class F>
+struct tagged_handler {
+    F fn;
+
+    template <class EP>
+    auto operator()(offered<Label, EP>&& alt)
+        -> decltype(fn(std::move(alt.endpoint))) {
+        return fn(std::move(alt.endpoint));
+    }
+};
+
+template <class Label, class F>
+tagged_handler<Label, std::decay_t<F>> handler(F&& f) {
+    return tagged_handler<Label, std::decay_t<F>>{std::forward<F>(f)};
+}
+
 namespace detail {
 
 // Transport shape detection (C++17-friendly; the C++20
@@ -246,6 +270,23 @@ struct result_value<result<U>> {
     using type = U;
     static constexpr bool is_result = true;
 };
+
+// Overload set over tagged handlers for the variadic match.
+template <class... Fs>
+struct overload_set : Fs... {
+    using Fs::operator()...;
+};
+
+template <class... Fs>
+overload_set<std::decay_t<Fs>...> make_overload_set(Fs&&... fs) {
+    return overload_set<std::decay_t<Fs>...>{std::forward<Fs>(fs)...};
+}
+
+template <class T>
+struct is_tagged_handler : std::false_type {};
+
+template <class Label, class F>
+struct is_tagged_handler<tagged_handler<Label, F>> : std::true_type {};
 
 template <class Visitor, class Transport, std::size_t MaxFrame, class... B>
 struct match_traits;
@@ -621,6 +662,19 @@ public:
         } else {
             return error::invalid_state;
         }
+    }
+
+    // match() with one tagged handler per branch:
+    // match(handler<Query>(fn), handler<Quit>(fn)). Each
+    // function receives its branch endpoint.
+    template <class... Hs,
+              std::enable_if_t<(detail::is_tagged_handler<
+                                    std::decay_t<Hs>>::value &&
+                                ...),
+                               int> = 0>
+    [[nodiscard]] auto match(Hs&&... hs) && {
+        return std::move(*this).match(
+            detail::make_overload_set(std::forward<Hs>(hs)...));
     }
 
 private:
