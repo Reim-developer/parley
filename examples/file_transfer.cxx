@@ -56,25 +56,34 @@ bool check(bool ok, const char* what) {
 }
 
 // Receiver side of the chunk loop: returns bytes received.
+// The loop driver keeps the stack O(1) however many chunks
+// arrive.
 template <class EP>
 int receive_chunks(EP&& ep) {
-    auto r = std::move(ep).match([](auto&& alt) -> int {
-        using Alt = std::decay_t<decltype(alt)>;
-        if constexpr (std::is_same_v<typename Alt::label, Chunk>) {
-            auto chunk = std::move(alt.endpoint).recv();
-            if (!chunk) return -1;
-            const int got =
-                static_cast<int>(chunk.value().first.bytes.size());
-            std::printf("receiver: chunk '%s'\n",
-                        chunk.value().first.bytes.c_str());
-            const int rest =
-                receive_chunks(std::move(chunk).value().second);
-            return rest < 0 ? rest : rest + got;
-        } else {
-            std::printf("receiver: transfer done\n");
-            return 0;
-        }
-    });
+    using outcome = parley::loop_outcome<std::decay_t<EP>, int>;
+    int total = 0;
+    auto r = parley::loop(
+        std::move(ep),
+        [&total](auto&& ep) -> parley::result<outcome> {
+            return std::move(ep).match(
+                [&total](auto&& alt) -> parley::result<outcome> {
+                    using Alt = std::decay_t<decltype(alt)>;
+                    if constexpr (std::is_same_v<typename Alt::label,
+                                                 Chunk>) {
+                        auto chunk = std::move(alt.endpoint).recv();
+                        if (!chunk) return chunk.error_info();
+                        total += static_cast<int>(
+                            chunk.value().first.bytes.size());
+                        std::printf("receiver: chunk '%s'\n",
+                                    chunk.value().first.bytes.c_str());
+                        return parley::again(
+                            std::move(chunk).value().second);
+                    } else {
+                        std::printf("receiver: transfer done\n");
+                        return parley::done(total);
+                    }
+                });
+        });
     return r ? r.value() : -2;
 }
 

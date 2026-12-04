@@ -11,6 +11,7 @@
 
 #include <parley/codec.hxx>
 #include <parley/endpoint.hxx>
+#include <parley/loop.hxx>
 #include <parley/protocol.hxx>
 #include <parley/result.hxx>
 #include <parley/transport.hxx>

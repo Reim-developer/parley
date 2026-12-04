@@ -224,6 +224,20 @@ struct safe_invoke_result<V, A, std::void_t<std::invoke_result_t<V, A>>> {
 template <class V, class A>
 using safe_invoke_result_t = typename safe_invoke_result<V, A>::type;
 
+// match() flattens handlers returning result<U>: the match
+// itself returns result<U> and handler errors propagate.
+template <class T>
+struct result_value {
+    using type = T;
+    static constexpr bool is_result = false;
+};
+
+template <class U>
+struct result_value<result<U>> {
+    using type = U;
+    static constexpr bool is_result = true;
+};
+
 template <class Visitor, class Transport, std::size_t MaxFrame, class... B>
 struct match_traits;
 
@@ -234,6 +248,8 @@ struct match_traits<Visitor, Transport, MaxFrame, B0, Rest...> {
         offered<typename B0::label,
                 endpoint<typename B0::cont, Transport, MaxFrame>>;
     using return_type = safe_invoke_result_t<Visitor&, first_alt&&>;
+    using value_type = typename result_value<return_type>::type;
+    static constexpr bool flatten = result_value<return_type>::is_result;
 
     static constexpr bool all_invocable =
         std::is_invocable_v<Visitor&, first_alt&&> &&
@@ -258,6 +274,8 @@ struct match_traits<Visitor, Transport, MaxFrame, B0, Rest...> {
 template <class Visitor, class Head, class Transport, std::size_t MaxFrame>
 struct match_return {
     using return_type = void;
+    using value_type = void;
+    static constexpr bool flatten = false;
     static constexpr bool all_invocable = false;
     static constexpr bool uniform_return = true;
 };
@@ -549,10 +567,12 @@ public:
     // offer() + visit in one step, with a compile-time check
     // that the visitor handles every branch. All handlers
     // must return the same type (or all return void).
+    // Handlers returning result<U> are flattened: match
+    // returns result<U> and handler errors propagate.
     template <class Visitor>
     auto match(Visitor&& visitor) && -> result<typename detail::match_return<
         std::decay_t<Visitor>, detail::head_t<P>, Transport,
-        MaxFrame>::return_type> {
+        MaxFrame>::value_type> {
         detail::assert_offer_head<P>();
         using traits = detail::match_return<std::decay_t<Visitor>,
                                             detail::head_t<P>, Transport,
@@ -574,6 +594,16 @@ public:
                     [&](auto&& alt) { visitor(std::move(alt)); },
                     std::move(offered_r).value());
                 return {};
+            } else if constexpr (traits::flatten) {
+                auto inner = std::visit(
+                    [&](auto&& alt) { return visitor(std::move(alt)); },
+                    std::move(offered_r).value());
+                if (!inner) return inner.error_info();
+                if constexpr (std::is_void_v<typename traits::value_type>) {
+                    return {};
+                } else {
+                    return std::move(inner).value();
+                }
             } else {
                 return std::visit(
                     [&](auto&& alt) { return visitor(std::move(alt)); },

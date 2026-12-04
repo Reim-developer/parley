@@ -117,6 +117,17 @@ public:
 
     result(T value) : has_(true) { new (storage_) T(std::move(value)); }
 
+    // Value construction from anything convertible to T
+    // (e.g. loop_outcome from again()/done()).
+    template <class U,
+              std::enable_if_t<std::is_constructible_v<T, U&&> &&
+                                   !std::is_same_v<std::decay_t<U>, T> &&
+                                   !std::is_same_v<std::decay_t<U>, E> &&
+                                   !std::is_same_v<std::decay_t<U>,
+                                                   ::parley::error_info>,
+                               int> = 0>
+    result(U&& value) : result(T(std::forward<U>(value))) {}
+
     result(E err) noexcept : err_(err), has_(false) {
         if constexpr (std::is_same_v<E, ::parley::error>) {
             info_ = ::parley::error_info{err, 0, 0};

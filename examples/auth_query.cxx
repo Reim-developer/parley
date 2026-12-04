@@ -1,8 +1,8 @@
 // Auth + query loop: a client authenticates, then issues
 // queries until it selects Quit. Shows seq composition,
-// select/offer choice, recursion, custom codecs, and a
-// server running on its own thread with a recursive serve
-// function whose endpoint type is the loop state.
+// select/offer choice, recursion, struct codecs, and a
+// server running on its own thread, driven by the O(1)-stack
+// loop driver.
 
 #include <parley/parley.hxx>
 
@@ -49,28 +49,37 @@ using client_proto = parley::seq<
                                                       parley::var<Loop>>>,
                                parley::branch<Quit, parley::end>>>>;
 
-// Serves queries until the client selects Quit. The endpoint
-// type after each response is the loop state again, so the
-// recursion is one template instantiation.
+// Serves queries until the client selects Quit. The loop
+// driver runs each round in O(1) stack: again() continues
+// with the endpoint back in the loop state, done() exits
+// with the query count.
 template <class EP>
 int serve(EP&& ep) {
-    auto r = std::move(ep).match([](auto&& alt) -> int {
-        using Alt = std::decay_t<decltype(alt)>;
-        if constexpr (std::is_same_v<typename Alt::label, Query>) {
-            auto req = std::move(alt.endpoint).recv();
-            if (!req) return -1;
-            const std::string text = req.value().first.text;
-            std::printf("server: query '%s'\n", text.c_str());
-            auto resp = std::move(req).value().second.send(
-                Response{"rows for " + text});
-            if (!resp) return -2;
-            const int rest = serve(std::move(resp).value());
-            return rest < 0 ? rest : rest + 1;
-        } else {
-            std::printf("server: client quit\n");
-            return 0;
-        }
-    });
+    using outcome = parley::loop_outcome<std::decay_t<EP>, int>;
+    int served = 0;
+    auto r = parley::loop(
+        std::move(ep),
+        [&served](auto&& ep) -> parley::result<outcome> {
+            return std::move(ep).match(
+                [&served](auto&& alt) -> parley::result<outcome> {
+                    using Alt = std::decay_t<decltype(alt)>;
+                    if constexpr (std::is_same_v<typename Alt::label,
+                                                 Query>) {
+                        auto req = std::move(alt.endpoint).recv();
+                        if (!req) return req.error_info();
+                        const std::string text = req.value().first.text;
+                        std::printf("server: query '%s'\n", text.c_str());
+                        auto resp = std::move(req).value().second.send(
+                            Response{"rows for " + text});
+                        if (!resp) return resp.error_info();
+                        ++served;
+                        return parley::again(std::move(resp).value());
+                    } else {
+                        std::printf("server: client quit\n");
+                        return parley::done(served);
+                    }
+                });
+        });
     return r ? r.value() : -3;
 }
 

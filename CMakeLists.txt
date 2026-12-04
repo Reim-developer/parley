@@ -41,6 +41,7 @@ if(PARLEY_BUILD_TESTS)
         tests/test_codec.cxx
         tests/test_errors.cxx
         tests/test_alloc.cxx
+        tests/test_loop.cxx
     )
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
