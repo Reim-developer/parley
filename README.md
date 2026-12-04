@@ -159,8 +159,6 @@ assert both rejection and diagnostic text.
 ## Documentation
 
 - `docs/api.md` — API reference.
-- `docs/design.md` — protocol algebra, duality, framing,
-  diagnostics, roadmap.
 - `docs/stability.md` — stability policy for 0.x.
 
 ## License
