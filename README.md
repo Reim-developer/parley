@@ -19,7 +19,7 @@ FetchContent:
 include(FetchContent)
 FetchContent_Declare(parley
     GIT_REPOSITORY https://github.com/Reim-developer/parley
-    GIT_TAG v0.1.1)
+    GIT_TAG v0.2.0)
 FetchContent_MakeAvailable(parley)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
@@ -27,12 +27,12 @@ target_link_libraries(your_target PRIVATE parley::parley)
 Installed package:
 
 ```cmake
-find_package(parley 0.1 REQUIRED)
+find_package(parley 0.2 REQUIRED)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
 
 The package config uses SameMinorVersion compatibility:
-`find_package(parley 0.1)` accepts 0.1.x and rejects 0.2.
+`find_package(parley 0.2)` accepts 0.2.x and rejects 0.3.
 
 ## Quick start
 
@@ -46,6 +46,12 @@ struct Pong { std::uint32_t n; };
 using ping_pong = parley::rec<
     Loop, parley::send<Ping, parley::recv<Pong, parley::var<Loop>>>>;
 
+template <>
+struct parley::codec<Ping> : parley::struct_codec<Ping, &Ping::n> {};
+
+template <>
+struct parley::codec<Pong> : parley::struct_codec<Pong, &Pong::n> {};
+
 int main() {
     auto [a, b] = parley::make_pair<ping_pong>();
 
@@ -53,11 +59,11 @@ int main() {
     if (!sent) return 1;
     auto got = std::move(b).recv();
     if (!got) return 1;
-    auto replied = std::move(got).value().second.send(Pong{10});
+    auto replied = std::move(got).value().next.send(Pong{10});
     if (!replied) return 1;
     auto back = std::move(sent).value().recv();
     if (!back) return 1;
-    return back.value().first.n == 10 ? 0 : 1;
+    return back.value().msg.n == 10 ? 0 : 1;
 }
 ```
 
@@ -71,7 +77,9 @@ error: static assertion failed: parley: protocol expects recv here, not send
 ```
 
 Complete programs are in `examples/`: `ping_pong`,
-`auth_query`, `file_transfer`, `order_protocol`.
+`auth_query`, `file_transfer`, `order_protocol`, and the
+multiparty examples `mp_auth_log`, `mp_trade`,
+`mp_two_phase`.
 
 ## Concepts
 
@@ -98,17 +106,34 @@ compile. A consumed endpoint reports
 **Transport.** User-provided byte transport. parley
 performs no I/O. A transport provides
 `send_bytes(const std::uint8_t*, std::size_t)` and
-`recv_bytes(std::uint8_t*, std::size_t)`. Messages are
-framed with a 4-byte little-endian length prefix; the
-maximum frame size is the endpoint's `MaxFrame` parameter
-(default 16 MiB). `memory_transport` and `make_pair<P>()`
-provide connected in-memory endpoints.
+`recv_bytes(std::uint8_t*, std::size_t)` returning a
+`recv_outcome` (`bytes`, `closed`, `would_block`, or
+`error`). Messages are framed with a 4-byte little-endian
+length prefix; the maximum frame size is the endpoint's
+`MaxFrame` parameter (default 16 MiB), enforced on both
+sides. `memory_transport` and `make_pair<P>()` provide
+connected in-memory endpoints.
+
+**Multiparty.** `global<roles<R...>, Body>` describes a
+conversation among named roles with `gmsg`, `gchoice`,
+`grec`, `gvar`, and `gend`. `project_t<G, Role>` derives
+Role's local protocol, merging branch projections for
+roles that do not select; choices a role cannot learn are
+compile-time errors. `mp_endpoint<G, Role>` runs the
+projection over a role-addressed transport;
+`make_mp_session<G>()` returns one endpoint per role over
+an in-memory hub.
 
 **Codec.** `parley::codec<T>` converts messages to and
-from bytes. Built-in codecs cover arithmetic types,
-`std::string`, `std::vector<std::uint8_t>`, and trivially
-copyable types. Other types specialize `parley::codec<T>`
-with `encode` and `decode` members.
+from bytes. Built-in codecs cover arithmetic types (except
+`long double`), `std::string`, `std::vector<T>`,
+`std::optional<T>`, `std::array<T, N>`, enumerations,
+`std::pair`, and `std::tuple`. Composite encodings frame
+each field with a length prefix. Other types specialize
+`parley::codec<T>`, derive from
+`parley::struct_codec<T, &T::field...>`, or opt into
+`parley::memcpy_codec<T>`. A message type with no codec
+does not compile.
 
 ## API summary
 
@@ -126,13 +151,24 @@ with `encode` and `decode` members.
 | `dual_t<P>` | type | The dual protocol |
 | `endpoint<P, Transport>` | class | Protocol-state endpoint |
 | `endpoint::send(msg)` | operation | Returns `result<endpoint<Next>>` |
-| `endpoint::recv()` | operation | Returns `result<pair<Msg, endpoint<Next>>>` |
+| `endpoint::recv()` | operation | Returns `result<received<Msg, endpoint<Next>>>` |
 | `endpoint::select(label)` | operation | Chooses a `select` branch |
 | `endpoint::offer()` | operation | Returns a variant of branch endpoints |
 | `endpoint::match(visitor)` | operation | `offer` with exhaustive handler checking |
 | `codec<T>` | customization point | Message serialization |
 | `memory_transport` | class | In-memory transport |
 | `make_pair<P>()` | function | Connected endpoint pair for `P` and `dual_t<P>` |
+| `loop(endpoint, body)` | function | O(1)-stack driver for recursive protocols |
+| `global<roles<R...>, Body>` | protocol | Multiparty global protocol |
+| `gmsg<From, To, T, Cont>` | protocol | Role-addressed message |
+| `gchoice<From, Branch...>` | protocol | Role-addressed choice |
+| `project_t<G, Role>` | type | Role's local protocol |
+| `mp_endpoint<G, Role>` | class | Multiparty endpoint |
+| `mp_endpoint::send_to<To>(msg)` | operation | Send to role `To` |
+| `mp_endpoint::recv_from<From>()` | operation | Receive from role `From` |
+| `make_mp_session<G>()` | function | One endpoint per role over a hub |
+| `mp_memory_hub` | class | In-memory multiparty transport |
+| `struct_codec<T, &T::field...>` | codec | Codec derived from member pointers |
 | `result<T>` | class | Value or `parley::error` |
 | `error` | enum | Runtime error codes |
 
@@ -146,7 +182,9 @@ transport failure, truncated or oversized frames, decode
 failure, protocol violations by the peer (for example an
 out-of-range branch index), and use of a consumed
 endpoint. No runtime failure path exhibits undefined
-behavior. A failed operation consumes the endpoint.
+behavior. A failed operation consumes the endpoint, with
+one exception: a receive reporting `error::would_block`
+leaves the endpoint unchanged and may be retried.
 
 ## Compiler support
 
