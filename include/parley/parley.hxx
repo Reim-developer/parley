@@ -6,8 +6,9 @@
 // whose type is their protocol state; wrong message order,
 // wrong message type, or an unhandled choice branch fails to
 // compile. Transport is user-provided byte buffers; parley
-// frames messages itself. See docs/api.md for the full API
-// and docs/design.md for the protocol algebra.
+// frames messages itself. Multiparty protocols project a
+// global protocol to one local protocol per role. See
+// docs/api.md for the full API.
 
 #include <parley/codec.hxx>
 #include <parley/endpoint.hxx>
@@ -15,5 +16,10 @@
 #include <parley/protocol.hxx>
 #include <parley/result.hxx>
 #include <parley/framing.hxx>
+#include <parley/global.hxx>
+#include <parley/local.hxx>
 #include <parley/memory_transport.hxx>
+#include <parley/mp_endpoint.hxx>
+#include <parley/mp_transport.hxx>
+#include <parley/projection.hxx>
 #include <parley/version.hxx>
