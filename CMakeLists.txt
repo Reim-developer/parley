@@ -42,6 +42,7 @@ if(PARLEY_BUILD_TESTS)
         tests/test_errors.cxx
         tests/test_alloc.cxx
         tests/test_loop.cxx
+        tests/test_global.cxx
     )
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
@@ -115,6 +116,24 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(handler_missing_branch
         handler_missing_branch.cxx
         "parley: offer handler missing")
+    parley_compile_fail_test(gmsg_self
+        gmsg_self.cxx
+        "parley: global message from a role to itself")
+    parley_compile_fail_test(role_not_in_list
+        role_not_in_list.cxx
+        "parley: role is not in the global protocol's roles list")
+    parley_compile_fail_test(gvar_unbound
+        gvar_unbound.cxx
+        "parley: gvar<...> used outside its grec<...>")
+    parley_compile_fail_test(duplicate_gbranch_label
+        duplicate_gbranch_label.cxx
+        "parley: duplicate branch label in global choice")
+    parley_compile_fail_test(selector_not_role
+        selector_not_role.cxx
+        "parley: choice selector is not a role in the roles list")
+    parley_compile_fail_test(unguarded_grec
+        unguarded_grec.cxx
+        "parley: unguarded recursion in global protocol")
 endif()
 
 if(PARLEY_BUILD_EXAMPLES)
