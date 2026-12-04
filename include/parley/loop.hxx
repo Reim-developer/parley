@@ -38,42 +38,31 @@
 
 namespace parley {
 
-namespace detail {
-
-// Deduces a loop body's outcome types without invoking the
-// body in a decltype: MSVC rejects decltype(body(...)) for
-// generic-lambda bodies (C2064) and, under a deduced return
-// type, instantiates the discarded if-constexpr branch
-// (C2512/C3487). call_result_t plus an explicit trailing
-// return type avoid both.
-template <class EP, class Body>
-struct loop_traits {
-    using outcome_result =
-        std::decay_t<detail::call_result_t<Body&, std::decay_t<EP>&&>>;
-    using outcome = typename outcome_result::value_type;
-    using type = typename outcome::result_type;
-};
-
-}  // namespace detail
-
 // Drives `body` until it returns done(value) or an error.
 // `body` is called as body(std::move(endpoint)) and must
 // return result<loop_outcome<EP, R>> where EP is the
 // endpoint's type. Returns result<R>.
+//
+// The return type is deduced from the body call inside
+// this function rather than through a traits alias:
+// deducing a generic-lambda body's return type in an
+// unevaluated context makes MSVC instantiate the lambda
+// body there, including discarded if-constexpr branches
+// in nested match handlers (C2672 under C++20). Calling
+// the body here keeps every instantiation in evaluated
+// context, where discarded branches are respected.
 template <class EP, class Body>
-auto loop(EP&& ep, Body&& body)
-    -> result<typename detail::loop_traits<EP, Body>::type> {
-    using traits = detail::loop_traits<EP, Body>;
-    using outcome_result = typename traits::outcome_result;
-    using outcome = typename traits::outcome;
-    using R = typename traits::type;
-    static_assert(
-        std::is_same_v<typename outcome::endpoint_type, std::decay_t<EP>>,
-        "parley: loop body must return loop_outcome<EP, R> with EP "
-        "the endpoint type passed to loop()");
+auto loop(EP&& ep, Body&& body) {
     std::decay_t<EP> current = std::move(ep);
     while (true) {
-        outcome_result r = body(std::move(current));
+        auto r = body(std::move(current));
+        using outcome = typename std::decay_t<decltype(r)>::value_type;
+        using R = typename outcome::result_type;
+        static_assert(
+            std::is_same_v<typename outcome::endpoint_type,
+                           std::decay_t<EP>>,
+            "parley: loop body must return loop_outcome<EP, R> with EP "
+            "the endpoint type passed to loop()");
         if (!r) return result<R>(r.error_info());
         outcome o = std::move(r).value();
         if (o.is_done()) {
