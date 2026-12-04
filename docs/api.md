@@ -2,8 +2,12 @@
 
 All names live in namespace `parley`. Include
 `<parley/parley.hxx>` for everything, or the individual
-headers (`protocol.hxx`, `endpoint.hxx`, `codec.hxx`,
-`transport.hxx`, `result.hxx`, `version.hxx`).
+headers: `protocol.hxx`, `endpoint.hxx`, `codec.hxx`,
+`framing.hxx`, `memory_transport.hxx`, `result.hxx`,
+`loop.hxx`, `global.hxx`, `local.hxx`, `projection.hxx`,
+`mp_transport.hxx`, `mp_endpoint.hxx`, `version.hxx`.
+`transport.hxx` includes the framing and memory-transport
+headers.
 
 ## Protocols
 
@@ -60,15 +64,22 @@ preserved, and `dual_t<dual_t<P>>` is `P`.
 `endpoint<P, Transport, MaxFrame = default_max_frame>` is
 one side of a session. It is move-only; every operation is
 `&&`-qualified, consumes the endpoint, and returns
-`result<endpoint<Next, ...>>` (or a pair/variant carrying
-it). A failed operation also consumes the endpoint: the
-byte stream's state is unknown after a failure. Calling an
-operation on a consumed endpoint returns
-`error::invalid_state`.
+`result<endpoint<Next, ...>>` (or a `received`/variant
+carrying it). A failed operation also consumes the
+endpoint: the byte stream's state is unknown after a
+failure. The single exception is `error::would_block` from
+a receive operation: the endpoint is not consumed, its
+protocol state is unchanged, and the operation may be
+retried on the same endpoint object. Calling an operation
+on a consumed endpoint returns `error::invalid_state`.
 
-- `send(msg) &&` → `result<endpoint<Next>>`. `msg` must
-  have exactly the type the protocol's next send carries.
-- `recv() &&` → `result<std::pair<Msg, endpoint<Next>>>`.
+- `send(msg) &&` → `result<endpoint<Next>>`. The argument
+  must be constructible to the type the protocol's next
+  send carries; an argument of the exact type is sent
+  as-is, any other constructible argument is converted.
+- `recv() &&` → `result<received<Msg, endpoint<Next>>>`.
+  `received<Msg, Endpoint>` is an aggregate with members
+  `msg` and `next`; structured bindings apply.
 - `select(Label{}) &&` (or `select<Label>()`) →
   `result<endpoint<BranchCont>>`. Sends the branch index
   as a frame.
@@ -80,8 +91,13 @@ operation on a consumed endpoint returns
   step. The visitor must be callable with every
   `offered<...>` alternative and all handlers must return
   the same type (or all void); a missing handler is a
-  compile-time error naming the problem. `parley::overloaded`
-  builds an overload set from lambdas.
+  compile-time error naming the problem. Handlers
+  returning `result<U>` are flattened: `match` returns
+  `result<U>` and handler errors propagate. Tagged
+  handlers `parley::handler<Label>(fn)` may be passed
+  instead of a visitor; `fn` receives the branch endpoint.
+  `parley::overloaded` builds an overload set from
+  lambdas.
 
 Operations the protocol forbids at the current state do
 not compile. The diagnostic names the expected operation:
@@ -103,22 +119,37 @@ auto [client, server] = parley::make_pair<client_proto>();
 auto c1 = std::move(client).send(Auth{"reim"});
 if (!c1) { /* c1.error() */ }
 auto s1 = std::move(server).recv();
-auto s2 = std::move(s1).value().second.send(Welcome{42});
+auto s2 = std::move(s1).value().next.send(Welcome{42});
 auto c2 = std::move(c1).value().recv();
-auto c3 = std::move(c2).value().second.select(Query{});
+auto c3 = std::move(c2).value().next.select(Query{});
 ```
 
-Loop-shaped protocols are driven by recursive function
-templates: after a loop iteration the endpoint type is the
-loop state again, so one instantiation serves every
-iteration. See `examples/auth_query.cxx`.
+### Loop driver
+
+`parley::loop(endpoint, body)` drives a recursive protocol
+with O(1) stack. `body` is called with the endpoint at the
+loop state and returns `result<loop_outcome<EP, R>>`, built
+with `parley::again(next_ep)` to continue or
+`parley::done(value)` to finish; `loop` returns
+`result<R>`. `loop_outcome<EP, R>` unifies the branch
+return types of a `match` inside the body. The driver is a
+single loop; the endpoint type after each iteration is the
+loop state again.
 
 ## Results and errors
 
 Operations return `parley::result<T, error>` (a minimal
 expected type; C++17 has no `std::expected`). Check
 `has_value()` / `operator bool`, read `value()` (aborts on
-a failed result — check first), or `error()`.
+a failed result — check first), or `error()`. Results and
+endpoint operations are `[[nodiscard]]`.
+
+- `and_then(f) &&`: on success, applies `f` to the value;
+  `f` returns `result<U>` and the chain continues with
+  `U`. Errors propagate with their context.
+- `transform(f) &&`: on success, wraps `f(value)` in a
+  result.
+- `result<void>` has nullary forms of both.
 
 `parley::error` values:
 
@@ -132,8 +163,28 @@ a failed result — check first), or `error()`.
 | `decode_failed` | codec rejected the payload |
 | `protocol_violation` | branch label outside the protocol |
 | `invalid_state` | operation on a consumed endpoint |
+| `would_block` | transport has no bytes yet; retry the receive |
 
 `to_string(error)` returns the enumerator name.
+
+A failed result also carries `error_info()`:
+`error_info { error code; std::uint32_t expected;
+std::uint32_t observed; }`. Fields are populated where
+meaningful:
+
+| Error | expected | observed |
+|---|---|---|
+| `frame_too_large` | frame limit (`MaxFrame`) | declared length |
+| `truncated_frame` | bytes wanted | bytes received |
+| `decode_failed` | 0 | payload bytes available |
+| `protocol_violation` (branch index) | branch count | index received |
+| `protocol_violation` (malformed branch frame) | 4 | payload bytes |
+
+`to_string(error_info)` formats code and fields, e.g.
+`frame_too_large (expected 1024, observed 5000)`. The
+sender applies the same limit: sending a payload larger
+than `MaxFrame` returns `frame_too_large` before any byte
+is written.
 
 Protocol misuse is never in this list: it does not compile.
 
@@ -143,31 +194,42 @@ A transport is any type with:
 
 ```cpp
 bool send_bytes(const std::uint8_t* data, std::size_t size);
-std::size_t recv_bytes(std::uint8_t* data, std::size_t size);
+parley::recv_outcome recv_bytes(std::uint8_t* data, std::size_t size);
 ```
 
 `send_bytes` writes all bytes or returns false.
-`recv_bytes` reads up to `size` bytes and returns the
-count; 0 means peer closed or transport failure. It may
-block until at least one byte is available or the peer
-closes. The endpoint owns its transport (moved in) and
-destroys it with the endpoint. The shape is checked at
-compile time with a diagnostic naming the required
-signatures.
+`recv_bytes` returns a `recv_outcome { recv_status status;
+std::size_t bytes; }`:
+
+| Status | Meaning |
+|---|---|
+| `bytes` | `bytes` bytes were read (at least 1) |
+| `closed` | peer closed; no more bytes will arrive |
+| `would_block` | no bytes available yet; retry later |
+| `error` | transport failure |
+
+A `would_block` result may arrive mid-frame; frame
+assembly resumes where it stopped on the next receive.
+The endpoint owns its transport (moved in) and destroys
+it with the endpoint. The shape is checked at compile
+time with a diagnostic naming the required signatures.
 
 parley frames every message: a 4-byte little-endian length
-prefix followed by the payload. `MaxFrame` (default
+prefix followed by the payload, written with one
+`send_bytes` call. `MaxFrame` (default
 `parley::default_max_frame`, 16 MiB) caps the accepted
 length; the check fires before any payload byte is read.
 Branch selections are frames whose payload is the 4-byte
 little-endian branch index, in the order branches are
 written in the protocol — identical on both sides by
-duality.
+duality. Branch order is part of the wire format; see
+`docs/stability.md` for the evolution rule.
 
 `memory_transport` is a thread-safe in-memory byte queue
 pair for tests and examples; `make_memory_pair()` creates
-the two ends. Destroying or closing one end makes the
-peer's reads return peer-closed once its queue drains.
+the two ends. It never reports `would_block`. Destroying
+or closing one end makes the peer's reads return
+peer-closed once its queue drains.
 
 ## Codecs
 
@@ -181,21 +243,195 @@ struct parley::codec<Auth> {
 };
 ```
 
-Built in:
+A codec may additionally provide:
 
-- Arithmetic types: fixed-width little-endian encoding of
-  the bit pattern (portable across architectures). `bool`
-  decodes only 0/1.
-- `std::string`, `std::vector<std::uint8_t>`: raw bytes;
-  the frame length delimits them.
-- Other trivially copyable types: object representation by
-  memcpy. Same-architecture only — endianness, alignment,
-  and padding are assumed identical on both peers.
-  Specialize `codec<T>` for anything crossing a machine
-  boundary.
+- `encode_into(const T&, std::vector<std::uint8_t>&)`:
+  appends the encoding to the buffer. Detected by trait;
+  codecs providing only `encode`/`decode` keep working.
+- A fixed-size path: `static constexpr std::size_t
+  encoded_size` and `encode_fixed(const T&,
+  std::uint8_t*)`. Encodings up to 128 bytes use a stack
+  buffer on the send path.
 
 `decode` must return `error::decode_failed` for malformed
-input and must never read past `size`.
+input, must never read past `size`, and must reject
+trailing bytes. Sending or receiving a type with no codec
+is a compile-time error.
+
+### Field framing and struct_codec
+
+Composite encodings frame each field: a 4-byte
+little-endian length prefix followed by the field payload.
+Decoders validate every length before reading.
+
+`parley::struct_codec<T, &T::field...>` derives a codec
+from member pointers:
+
+```cpp
+template <>
+struct parley::codec<Auth>
+    : parley::struct_codec<Auth, &Auth::user> {};
+```
+
+`T` must be default-constructible and each field
+assignable from its decoded type. When every field codec
+is fixed-size, the struct codec is fixed-size. Field order
+is part of the encoding; see `docs/stability.md`.
+
+### Built-in codecs
+
+- Arithmetic types except `long double`: fixed-width
+  little-endian encoding of the bit pattern (portable
+  across architectures). `bool` decodes only 0/1.
+  `long double` has no portable encoding and is rejected
+  at compile time; specialize `codec<T>` to send one.
+- `std::string`, `std::vector<std::uint8_t>`: raw bytes;
+  the frame length delimits them.
+- `std::vector<T>`: element count prefix, then one framed
+  field per element. Counts exceeding the available bytes
+  are rejected.
+- `std::optional<T>`: tag byte 0 (empty) or 1 (value),
+  then the payload. Other tags are rejected. When the
+  inner codec is fixed-size the encoding is always
+  1 + inner-size bytes.
+- `std::array<T, N>`: one framed field per element.
+- Enumerations (scoped and unscoped): the underlying
+  type's encoding. Any underlying value decodes;
+  enumerator validity is not checkable portably in C++17,
+  so validate after decoding if the value set matters.
+- `std::pair<A, B>`, `std::tuple<Ts...>`: one framed field
+  per element.
+- `parley::memcpy_codec<T>`: opt-in base encoding the
+  object representation by memcpy; `T` must be trivially
+  copyable. Same-architecture only — endianness,
+  alignment, and padding are assumed identical on both
+  peers. There is no default codec for unregistered
+  types.
+
+## Multiparty sessions
+
+A multiparty session is one global protocol over named
+roles, projected to a local protocol per role.
+
+### Global protocols
+
+`global<roles<R...>, Body>`:
+
+| Combinator | Meaning |
+|---|---|
+| `gmsg<From, To, T, Cont>` | `From` sends a `T` to `To`, then `Cont` |
+| `gchoice<From, B...>` | `From` selects a branch |
+| `gbranch<L, Cont>` | one labeled branch |
+| `grec<L, Body>` | recursive protocol; `gvar<L>` jumps back |
+| `gvar<L>` | recursion variable, tail position only |
+| `gend` | protocol finished |
+
+`gseq<Steps...>` composes steps as `seq` does. Continuations
+default to `gend`.
+
+Well-formedness is checked at compile time: the roles list
+is non-empty and duplicate-free; every role named is in
+the list; a message's sender and receiver differ; branch
+labels are distinct; recursion is guarded and every
+`gvar` is bound. Violations produce diagnostics naming the
+rule, e.g.:
+
+```
+error: static assertion failed: parley: global message from a role to itself is not allowed
+error: static assertion failed: parley: duplicate branch label in global choice
+```
+
+### Projection
+
+`project_t<G, Role>` is Role's local protocol, in the
+local algebra `lsend<To, T, Cont>`, `lrecv<From, T, Cont>`,
+`lselect<Recipients, B...>`, `loffer<From, B...>`,
+`lbranch<L, Cont>`, `lrec<L, Body>`, `lvar<L>`, `lend`
+(with `lseq` sugar). `Recipients` is the `roles<...>` list
+of roles whose local protocol branches on the choice.
+
+Projection of a choice for a role that does not select
+merges the branch projections:
+
+- identical local types merge;
+- offers from the same selector merge branch-wise;
+- sends/receives involving the same role with the same
+  message merge their continuations;
+- recursion binders merge when labels match.
+
+Where continuations diverge, an offer of the selector's
+branch is inserted after the merged action, and the role
+becomes a selection recipient. Where branches do not
+merge at the head, the offer is placed first when the
+role's next action involves the selector (the selection
+frame precedes branch messages on that channel).
+Otherwise the choice is not projectable:
+
+```
+error: static assertion failed: parley: global choice is not projectable: a role cannot learn the choice
+```
+
+A recursion in which a role never occurs projects to
+`lend` for that role.
+
+### Endpoints and transport
+
+`mp_endpoint<G, Role, Transport = mp_channel, MaxFrame>`
+runs Role's projection. It is move-only and consumed per
+operation, with the same failure discipline as the binary
+endpoint (including the `would_block` exception):
+
+- `send_to<To>(msg) &&` → `result<mp_endpoint<...>>`.
+  Argument conversion follows `send`.
+- `recv_from<From>() &&` → `result<received<Msg,
+  mp_endpoint<...>>>`.
+- `select(Label{}) &&` / `select<Label>()` → sends the
+  branch-index frame to every recipient role, in
+  roles-list order. A failure partway leaves earlier
+  recipients notified; the endpoint is consumed either
+  way.
+- `offer() &&` → `result<std::variant<mp_offered<Label,
+  mp_endpoint<...>>...>>`.
+- `match(visitor) &&` / `match(handlers...)` → as the
+  binary `match`, over `mp_offered` alternatives.
+
+Wrong role, wrong message type, unknown label, and
+unhandled branches are compile-time errors naming the
+rule:
+
+```
+error: static assertion failed: parley: protocol expects send to a different role here
+error: static assertion failed: parley: protocol expects recv from a different role here
+```
+
+A multiparty transport provides:
+
+```cpp
+bool send_to(std::size_t role, const std::uint8_t* data, std::size_t size);
+parley::recv_outcome recv_from(std::size_t role, std::uint8_t* data, std::size_t size);
+```
+
+`role` is the peer's index in the roles list. Framing is
+identical to the binary endpoint, per ordered role pair:
+bytes from one role arrive in send order, and channels
+between different pairs are independent.
+
+`mp_memory_hub` is a thread-safe in-memory hub;
+`hub.channel(role)` returns that role's `mp_channel`.
+Channels block by default; `set_blocking(false)` makes
+`recv_from` report `would_block` instead of waiting, so a
+single thread can poll several roles.
+
+`make_mp_session<G>()` returns a tuple of endpoints over
+a hub, one per role in roles-list order.
+`make_mp_session<G>(parley::nonblocking)` returns
+non-blocking endpoints for polling drivers.
+
+```cpp
+auto session = parley::make_mp_session<auth_log>();
+auto client = std::move(std::get<0>(session));
+auto sent = std::move(client).send_to<Server>(Auth{"reim"});
+```
 
 ## C++20 layer
 
