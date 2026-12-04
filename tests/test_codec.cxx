@@ -416,4 +416,52 @@ TEST(VectorCodec, ByteVectorStaysRaw) {
     EXPECT_EQ(parley::codec<std::vector<std::uint8_t>>::encode(in), in);
 }
 
+TEST(OptionalCodec, RoundTrips) {
+    using O = std::optional<std::uint32_t>;
+    EXPECT_EQ(round_trip<O>(O{}), O{});
+    EXPECT_EQ(round_trip<O>(O{42}), O{42});
+
+    using OS = std::optional<std::string>;
+    EXPECT_EQ(round_trip<OS>(OS{}), OS{});
+    EXPECT_EQ(round_trip<OS>(OS{"text"}), OS{"text"});
+    EXPECT_EQ(round_trip<OS>(OS{""}), OS{""});
+}
+
+TEST(OptionalCodec, FixedSizeWhenInnerFixed) {
+    using O = std::optional<std::uint32_t>;
+    static_assert(parley::detail::codec_is_fixed_v<O>);
+    static_assert(parley::detail::codec_fixed_size_v<O> == 5);
+    static_assert(!parley::detail::codec_is_fixed_v<
+                  std::optional<std::string>>);
+
+    // nullopt encodes as tag 0 plus zero payload bytes.
+    const auto bytes = parley::codec<O>::encode(O{});
+    ASSERT_EQ(bytes.size(), 5u);
+    EXPECT_EQ(bytes[0], 0);
+    EXPECT_EQ(bytes[1], 0);
+
+    std::uint8_t fixed[5] = {};
+    parley::codec<O>::encode_fixed(O{7}, fixed);
+    EXPECT_EQ(fixed[0], 1);
+    const auto out = parley::codec<O>::decode(fixed, 5);
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(out.value(), O{7});
+}
+
+TEST(OptionalCodec, HostileInputRejected) {
+    using O = std::optional<std::uint32_t>;
+    const std::uint8_t bad_tag[5] = {2, 0, 0, 0, 0};
+    EXPECT_FALSE(parley::codec<O>::decode(bad_tag, 5));
+    const std::uint8_t short_buf[3] = {1, 0, 0};
+    EXPECT_FALSE(parley::codec<O>::decode(short_buf, 3));
+    EXPECT_FALSE(parley::codec<O>::decode(short_buf, 0));
+
+    using OS = std::optional<std::string>;
+    // nullopt tag with trailing bytes.
+    const std::uint8_t trailing[2] = {0, 9};
+    EXPECT_FALSE(parley::codec<OS>::decode(trailing, 2));
+    const std::uint8_t bad_tag_s[1] = {7};
+    EXPECT_FALSE(parley::codec<OS>::decode(bad_tag_s, 1));
+}
+
 }  // namespace

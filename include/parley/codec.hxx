@@ -237,6 +237,30 @@ struct struct_fixed<T, true, Fields...> {
 template <class T, auto... Fields>
 struct struct_fixed<T, false, Fields...> {};
 
+// Fixed-size members for the optional codec when the inner
+// codec is fixed-size.
+template <class T, bool Fixed>
+struct optional_fixed;
+
+template <class T>
+struct optional_fixed<T, true> {
+    static constexpr std::size_t encoded_size =
+        1 + codec_fixed_size_v<T>;
+
+    static void encode_fixed(const std::optional<T>& value,
+                             std::uint8_t* out) {
+        out[0] = value ? std::uint8_t{1} : std::uint8_t{0};
+        if (value) {
+            codec<T>::encode_fixed(*value, out + 1);
+        } else {
+            std::memset(out + 1, 0, codec_fixed_size_v<T>);
+        }
+    }
+};
+
+template <class T>
+struct optional_fixed<T, false> {};
+
 // --- built-in codec implementations -------------------------------
 
 template <class T>
@@ -415,6 +439,57 @@ struct codec<std::vector<T>> {
         }
         if (pos != size) return error::decode_failed;
         return value;
+    }
+};
+
+// std::optional<T>: a tag byte (0 = nullopt, 1 = value)
+// followed by the value's encoding when present. When T's
+// codec is fixed-size, the encoding is always 1 + size
+// bytes (nullopt writes zero payload bytes), so the
+// optional codec is fixed-size too. Any other tag is
+// rejected.
+template <class T>
+struct codec<std::optional<T>>
+    : detail::optional_fixed<T, detail::codec_is_fixed_v<T>> {
+    static void encode_into(const std::optional<T>& value,
+                            std::vector<std::uint8_t>& out) {
+        out.push_back(value ? std::uint8_t{1} : std::uint8_t{0});
+        if constexpr (detail::codec_is_fixed_v<T>) {
+            const std::size_t at = out.size();
+            out.resize(at + detail::codec_fixed_size_v<T>, 0);
+            if (value) {
+                codec<T>::encode_fixed(*value, out.data() + at);
+            }
+        } else if (value) {
+            detail::encode_into<T>(*value, out);
+        }
+    }
+
+    static std::vector<std::uint8_t> encode(
+        const std::optional<T>& value) {
+        std::vector<std::uint8_t> out;
+        encode_into(value, out);
+        return out;
+    }
+
+    static result<std::optional<T>> decode(const std::uint8_t* data,
+                                           std::size_t size) {
+        if (size < 1) return error::decode_failed;
+        if (data[0] > 1) return error::decode_failed;
+        if constexpr (detail::codec_is_fixed_v<T>) {
+            if (size != 1 + detail::codec_fixed_size_v<T>) {
+                return error::decode_failed;
+            }
+        }
+        if (data[0] == 0) {
+            if constexpr (!detail::codec_is_fixed_v<T>) {
+                if (size != 1) return error::decode_failed;
+            }
+            return std::optional<T>{};
+        }
+        auto inner = codec<T>::decode(data + 1, size - 1);
+        if (!inner) return inner.error_info();
+        return std::optional<T>{std::move(inner).value()};
     }
 };
 
