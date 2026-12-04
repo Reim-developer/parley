@@ -30,6 +30,25 @@
 //
 // decode() must reject malformed input by returning
 // error::decode_failed; it must never read past `size`.
+//
+// Two optional members let the endpoint avoid allocating on
+// the send path:
+//
+//   static void encode_into(const T& value,
+//                           std::vector<std::uint8_t>& out);
+//       Appends the encoding to `out` instead of returning
+//       a fresh vector. The endpoint reuses one buffer, so
+//       steady-state sends do not allocate.
+//
+//   static constexpr std::size_t encoded_size = N;
+//   static void encode_fixed(const T& value,
+//                            std::uint8_t* out);
+//       For fixed-size encodings: writes exactly
+//       encoded_size bytes to `out`. Small fixed encodings
+//       are written to a stack buffer.
+//
+// A specialization providing only encode()/decode() keeps
+// working; the endpoint falls back to encode().
 
 #include <cstdint>
 #include <cstring>
@@ -53,6 +72,13 @@ inline void append_le(std::vector<std::uint8_t>& out, std::uint64_t bits,
     }
 }
 
+inline void store_le(std::uint8_t* out, std::uint64_t bits,
+                     std::size_t width) {
+    for (std::size_t i = 0; i < width; ++i) {
+        out[i] = static_cast<std::uint8_t>((bits >> (8 * i)) & 0xff);
+    }
+}
+
 inline std::uint64_t read_le(const std::uint8_t* data, std::size_t width) {
     std::uint64_t bits = 0;
     for (std::size_t i = 0; i < width; ++i) {
@@ -61,22 +87,86 @@ inline std::uint64_t read_le(const std::uint8_t* data, std::size_t width) {
     return bits;
 }
 
+// --- codec capability detection -----------------------------------
+
+template <class T, class = void>
+struct has_encode_into : std::false_type {};
+
+template <class T>
+struct has_encode_into<
+    T, std::void_t<decltype(codec<T>::encode_into(
+           std::declval<const T&>(),
+           std::declval<std::vector<std::uint8_t>&>()))>> : std::true_type {};
+
+template <class T>
+inline constexpr bool has_encode_into_v = has_encode_into<T>::value;
+
+template <class T, class = void>
+struct codec_fixed_size {
+    static constexpr bool is_fixed = false;
+    static constexpr std::size_t value = 0;
+};
+
+template <class T>
+struct codec_fixed_size<
+    T, std::void_t<decltype(codec<T>::encode_fixed(
+                       std::declval<const T&>(),
+                       std::declval<std::uint8_t*>())),
+                   decltype(codec<T>::encoded_size)>> {
+    static constexpr bool is_fixed = true;
+    static constexpr std::size_t value = codec<T>::encoded_size;
+};
+
+template <class T>
+inline constexpr bool codec_is_fixed_v = codec_fixed_size<T>::is_fixed;
+
+template <class T>
+inline constexpr std::size_t codec_fixed_size_v =
+    codec_fixed_size<T>::value;
+
+// Appends the encoding of `value` to `out`, using
+// encode_into when the codec provides it.
+template <class T>
+void encode_into(const T& value, std::vector<std::uint8_t>& out) {
+    if constexpr (has_encode_into_v<T>) {
+        codec<T>::encode_into(value, out);
+    } else {
+        const auto bytes = codec<T>::encode(value);
+        out.insert(out.end(), bytes.begin(), bytes.end());
+    }
+}
+
+// --- built-in codec implementations -------------------------------
+
 template <class T>
 struct arithmetic_codec {
-    static std::vector<std::uint8_t> encode(const T& value) {
-        std::vector<std::uint8_t> out;
+    static constexpr std::size_t encoded_size = sizeof(T);
+
+    static void encode_fixed(const T& value, std::uint8_t* out) {
         if constexpr (std::is_floating_point_v<T>) {
             using Bits = std::conditional_t<sizeof(T) == 4, std::uint32_t,
                                             std::uint64_t>;
             Bits bits = 0;
             std::memcpy(&bits, &value, sizeof(T));
-            append_le(out, bits, sizeof(T));
+            store_le(out, bits, sizeof(T));
         } else if constexpr (std::is_same_v<T, bool>) {
-            out.push_back(value ? std::uint8_t{1} : std::uint8_t{0});
+            out[0] = value ? std::uint8_t{1} : std::uint8_t{0};
         } else {
             using Unsigned = std::make_unsigned_t<T>;
-            append_le(out, static_cast<Unsigned>(value), sizeof(T));
+            store_le(out, static_cast<Unsigned>(value), sizeof(T));
         }
+    }
+
+    static void encode_into(const T& value,
+                            std::vector<std::uint8_t>& out) {
+        const std::size_t at = out.size();
+        out.resize(at + sizeof(T));
+        encode_fixed(value, out.data() + at);
+    }
+
+    static std::vector<std::uint8_t> encode(const T& value) {
+        std::vector<std::uint8_t> out;
+        encode_into(value, out);
         return out;
     }
 
@@ -105,9 +195,22 @@ struct arithmetic_codec {
 
 template <class T>
 struct memcpy_codec {
+    static constexpr std::size_t encoded_size = sizeof(T);
+
+    static void encode_fixed(const T& value, std::uint8_t* out) {
+        std::memcpy(out, &value, sizeof(T));
+    }
+
+    static void encode_into(const T& value,
+                            std::vector<std::uint8_t>& out) {
+        const std::size_t at = out.size();
+        out.resize(at + sizeof(T));
+        encode_fixed(value, out.data() + at);
+    }
+
     static std::vector<std::uint8_t> encode(const T& value) {
-        std::vector<std::uint8_t> out(sizeof(T));
-        std::memcpy(out.data(), &value, sizeof(T));
+        std::vector<std::uint8_t> out;
+        encode_into(value, out);
         return out;
     }
 
@@ -134,6 +237,10 @@ struct codec<T, std::enable_if_t<!std::is_arithmetic_v<T> &&
 
 template <>
 struct codec<std::string> {
+    static void encode_into(const std::string& value,
+                            std::vector<std::uint8_t>& out) {
+        out.insert(out.end(), value.begin(), value.end());
+    }
     static std::vector<std::uint8_t> encode(const std::string& value) {
         return {value.begin(), value.end()};
     }
@@ -145,6 +252,10 @@ struct codec<std::string> {
 
 template <>
 struct codec<std::vector<std::uint8_t>> {
+    static void encode_into(const std::vector<std::uint8_t>& value,
+                            std::vector<std::uint8_t>& out) {
+        out.insert(out.end(), value.begin(), value.end());
+    }
     static std::vector<std::uint8_t> encode(
         const std::vector<std::uint8_t>& value) {
         return value;

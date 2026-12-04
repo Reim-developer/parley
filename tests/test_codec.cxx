@@ -120,6 +120,46 @@ TEST(Codec, UserSpecialization) {
     EXPECT_EQ(back.name, "parley");
 }
 
+TEST(Codec, EncodeIntoMatchesEncode) {
+    std::vector<std::uint8_t> buf = {0xee};
+    parley::detail::encode_into<std::uint32_t>(0x01020304u, buf);
+    ASSERT_EQ(buf.size(), 5u);
+    EXPECT_EQ(buf[0], 0xee);  // appended, not overwritten
+    EXPECT_EQ(std::vector<std::uint8_t>(buf.begin() + 1, buf.end()),
+              parley::codec<std::uint32_t>::encode(0x01020304u));
+
+    std::vector<std::uint8_t> sbuf;
+    parley::detail::encode_into<std::string>("abc", sbuf);
+    EXPECT_EQ(sbuf, parley::codec<std::string>::encode("abc"));
+}
+
+TEST(Codec, EncodeIntoFallsBackToEncode) {
+    // Custom provides only encode()/decode(); the endpoint
+    // helper must still work through encode().
+    static_assert(!parley::detail::has_encode_into_v<Custom>);
+    static_assert(parley::detail::has_encode_into_v<std::uint32_t>);
+    std::vector<std::uint8_t> buf;
+    parley::detail::encode_into<Custom>(Custom{9, "parley"}, buf);
+    EXPECT_EQ(buf, parley::codec<Custom>::encode(Custom{9, "parley"}));
+}
+
+TEST(Codec, FixedSizeTraits) {
+    static_assert(parley::detail::codec_is_fixed_v<std::uint32_t>);
+    static_assert(parley::detail::codec_fixed_size_v<std::uint32_t> == 4);
+    static_assert(parley::detail::codec_is_fixed_v<double>);
+    static_assert(parley::detail::codec_fixed_size_v<double> == 8);
+    static_assert(parley::detail::codec_is_fixed_v<Point>);
+    static_assert(parley::detail::codec_fixed_size_v<Point> ==
+                  sizeof(Point));
+    static_assert(!parley::detail::codec_is_fixed_v<std::string>);
+    static_assert(!parley::detail::codec_is_fixed_v<Custom>);
+
+    std::uint8_t out[4] = {};
+    parley::codec<std::uint32_t>::encode_fixed(0x01020304u, out);
+    EXPECT_EQ(out[0], 0x04);
+    EXPECT_EQ(out[3], 0x01);
+}
+
 TEST(Result, ValueAndErrorAccess) {
     parley::result<int> ok = 5;
     ASSERT_TRUE(ok);
