@@ -45,6 +45,7 @@ if(PARLEY_BUILD_TESTS)
         tests/test_global.cxx
         tests/test_local.cxx
         tests/test_projection.cxx
+        tests/test_mp.cxx
     )
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
@@ -139,6 +140,21 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(nonprojectable_choice
         nonprojectable_choice.cxx
         "parley: global choice is not projectable")
+    parley_compile_fail_test(mp_send_wrong_role
+        mp_send_wrong_role.cxx
+        "parley: protocol expects send to a different role here")
+    parley_compile_fail_test(mp_recv_wrong_role
+        mp_recv_wrong_role.cxx
+        "parley: protocol expects recv from a different role here")
+    parley_compile_fail_test(mp_select_unknown_label
+        mp_select_unknown_label.cxx
+        "parley: select label is not a branch of this protocol choice")
+    parley_compile_fail_test(mp_offer_missing_branch
+        mp_offer_missing_branch.cxx
+        "parley: offer handler missing")
+    parley_compile_fail_test(mp_send_after_end
+        mp_send_after_end.cxx
+        "parley: protocol has ended")
 endif()
 
 if(PARLEY_BUILD_EXAMPLES)

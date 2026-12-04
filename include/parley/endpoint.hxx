@@ -78,9 +78,13 @@ template <class Label, class F>
 struct tagged_handler {
     F fn;
 
-    template <class EP>
-    auto operator()(offered<Label, EP>&& alt)
-        -> decltype(fn(std::move(alt.endpoint))) {
+    // Accepts the offer alternative whose label matches,
+    // for both binary (offered) and multiparty
+    // (mp_offered) endpoints.
+    template <class Offered>
+    auto operator()(Offered&& alt) -> std::enable_if_t<
+        std::is_same_v<typename std::decay_t<Offered>::label, Label>,
+        decltype(fn(std::move(alt.endpoint)))> {
         return fn(std::move(alt.endpoint));
     }
 };
@@ -662,7 +666,8 @@ public:
         // Guarded so a missing or non-uniform handler
         // reports only the curated asserts above, without
         // cascading into std::visit instantiation errors.
-        if constexpr (traits::all_invocable && traits::uniform_return) {
+        if constexpr (traits::all_invocable && traits::uniform_return &&
+                      detail::head_kind_v<P> == detail::head_kind::offer) {
             if constexpr (std::is_void_v<typename traits::return_type>) {
                 std::visit(
                     [&](auto&& alt) { visitor(std::move(alt)); },
