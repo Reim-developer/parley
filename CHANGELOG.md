@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.2.0
+
+Multiparty sessions, a wider codec set, and a hardened
+runtime core.
+
+Added:
+
+- Multiparty session types: `global<roles<R...>, Body>`
+  with `gmsg`/`gchoice`/`gbranch`/`grec`/`gvar`/`gend`
+  and `gseq` sugar; `project_t<G, Role>` projection with
+  merge (identical types, branch-wise offers, merged
+  continuations, inserted selection offers) and a curated
+  diagnostic for choices a role cannot learn;
+  `mp_endpoint<G, Role, Transport>` with `send_to`,
+  `recv_from`, `select`, `offer`, `match`;
+  `mp_memory_hub`/`mp_channel` and `make_mp_session<G>()`
+  (blocking and non-blocking forms).
+- Codecs for `std::vector<T>`, `std::optional<T>`,
+  `std::array<T, N>`, enumerations, `std::pair`, and
+  `std::tuple`, all using length-prefixed field framing.
+- `parley::struct_codec<T, &T::field...>` derives a codec
+  from member pointers.
+- `encode_into` and a fixed-size codec path
+  (`encoded_size`/`encode_fixed`); endpoint operations
+  allocate nothing in steady state after warm-up.
+- Error context: `result::error_info()` and
+  `to_string(error_info)`.
+- `parley::loop(endpoint, body)` O(1)-stack loop driver
+  with `again`/`done`/`loop_outcome`.
+- `result::and_then`/`transform`, `[[nodiscard]]` on
+  results and operations, `parley::handler<Label>(fn)`
+  tagged handlers, `match` flattening of `result`-returning
+  handlers, and `send` accepting arguments constructible
+  to the message type.
+- `error::would_block` and the `recv_outcome` receive
+  contract: a would-block receive does not consume the
+  endpoint and may be retried; frame assembly resumes
+  mid-frame.
+- Sender-side frame-limit checks; one `send_bytes` call
+  per frame; `framing.hxx` split out of the memory
+  transport.
+- Verification: `fuzz_frame` libFuzzer target
+  (`PARLEY_FUZZING`), 50 generated property protocols,
+  allocation-counting tests, regression tests 001-004.
+
+Breaking changes:
+
+- The default memcpy codec is removed. Types without a
+  codec are rejected at compile time; memcpy encoding is
+  the explicit opt-in `parley::memcpy_codec<T>`. Migrate
+  message structs to `struct_codec`.
+- `recv`/`recv_from` return `received<Msg, Endpoint>`
+  (`msg`/`next` members; structured bindings still work)
+  instead of `std::pair`.
+- Transport `recv_bytes`/`recv_from` return
+  `recv_outcome` instead of a byte count.
+- `long double` messages are rejected at compile time
+  (the 0.1 arithmetic codec overflowed its bit buffer for
+  `long double`); specialize `codec<T>` to send one.
+
+Fixed:
+
+- Sender-side `frame_too_large` was not checked: an
+  oversized payload was written and only rejected by the
+  peer.
+- Recursive loop drivers overflowed the stack after
+  roughly 50,000 iterations; `parley::loop` is O(1).
+
 ## 0.1.1
 
 - Fix the compile-fail test harness under MSVC: a bare
