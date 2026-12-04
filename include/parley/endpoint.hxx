@@ -146,34 +146,34 @@ template <class Head, class Transport, std::size_t MaxFrame>
 using offer_variant_t =
     typename offer_variant<Head, Transport, MaxFrame>::type;
 
+// Shared per-session runtime state (defined with the
+// runtime core below); declared here for the offer maker.
+template <class Transport>
+struct endpoint_state;
+
 template <class Variant, class Transport, std::size_t MaxFrame, class... B>
 struct offer_maker;
 
 template <class Variant, class Transport, std::size_t MaxFrame, class B0,
           class... Rest>
 struct offer_maker<Variant, Transport, MaxFrame, B0, Rest...> {
-    static Variant make(std::size_t index, Transport&& t,
-                        std::vector<std::uint8_t>&& encode_buf,
-                        std::vector<std::uint8_t>&& frame_buf) {
+    static Variant make(std::size_t index,
+                        endpoint_state<Transport>&& state) {
         if (index == 0) {
             return Variant{offered<typename B0::label,
                                    endpoint<typename B0::cont, Transport,
                                             MaxFrame>>{
                 endpoint<typename B0::cont, Transport, MaxFrame>::adopt(
-                    std::move(t), std::move(encode_buf),
-                    std::move(frame_buf))}};
+                    std::move(state))}};
         }
         return offer_maker<Variant, Transport, MaxFrame, Rest...>::make(
-            index - 1, std::move(t), std::move(encode_buf),
-            std::move(frame_buf));
+            index - 1, std::move(state));
     }
 };
 
 template <class Variant, class Transport, std::size_t MaxFrame>
 struct offer_maker<Variant, Transport, MaxFrame> {
-    static Variant make(std::size_t, Transport&&,
-                        std::vector<std::uint8_t>&&,
-                        std::vector<std::uint8_t>&&) {
+    static Variant make(std::size_t, endpoint_state<Transport>&&) {
         // Unreachable: offer() validates the index first.
         std::abort();
     }
@@ -182,9 +182,7 @@ struct offer_maker<Variant, Transport, MaxFrame> {
 template <class Head, class Transport, std::size_t MaxFrame>
 struct make_offered {
     using variant_type = std::variant<std::monostate>;
-    static variant_type make(std::size_t, Transport&&,
-                             std::vector<std::uint8_t>&&,
-                             std::vector<std::uint8_t>&&) {
+    static variant_type make(std::size_t, endpoint_state<Transport>&&) {
         // Unreachable: offer() asserts the head is an offer.
         std::abort();
     }
@@ -193,12 +191,10 @@ struct make_offered {
 template <class... B, class Transport, std::size_t MaxFrame>
 struct make_offered<offer<B...>, Transport, MaxFrame> {
     using variant_type = offer_variant_t<offer<B...>, Transport, MaxFrame>;
-    static variant_type make(std::size_t index, Transport&& t,
-                             std::vector<std::uint8_t>&& encode_buf,
-                             std::vector<std::uint8_t>&& frame_buf) {
+    static variant_type make(std::size_t index,
+                             endpoint_state<Transport>&& state) {
         return offer_maker<variant_type, Transport, MaxFrame, B...>::make(
-            index, std::move(t), std::move(encode_buf),
-            std::move(frame_buf));
+            index, std::move(state));
     }
 };
 
@@ -263,6 +259,114 @@ template <class Visitor, class... B, class Transport, std::size_t MaxFrame>
 struct match_return<Visitor, offer<B...>, Transport, MaxFrame>
     : match_traits<Visitor, Transport, MaxFrame, B...> {};
 
+// --- runtime core ---------------------------------------------------
+//
+// Endpoint operations delegate to core functions templated
+// on (Transport, message type) only, never on the protocol
+// state. A protocol with N states therefore instantiates
+// one core body per message type instead of one per state;
+// the per-state endpoint methods are thin shells that check
+// the state, call the core, and wrap the result. This keeps
+// code generation cost from scaling with protocol length.
+// The core functions are noinline: without it the optimizer
+// inlines them back into every shell and the sharing is
+// lost.
+
+template <class Transport>
+struct endpoint_state {
+    Transport transport;
+    std::vector<std::uint8_t> encode_buf;
+    std::vector<std::uint8_t> frame_buf;
+    bool alive = true;
+
+    endpoint_state() = default;
+    explicit endpoint_state(Transport t) : transport(std::move(t)) {}
+
+    endpoint_state(endpoint_state&& other) noexcept(
+        std::is_nothrow_move_constructible_v<Transport>)
+        : transport(std::move(other.transport)),
+          encode_buf(std::move(other.encode_buf)),
+          frame_buf(std::move(other.frame_buf)),
+          alive(other.alive) {
+        other.alive = false;
+    }
+
+    endpoint_state& operator=(endpoint_state&& other) noexcept(
+        std::is_nothrow_move_assignable_v<Transport>) {
+        if (this != &other) {
+            transport = std::move(other.transport);
+            encode_buf = std::move(other.encode_buf);
+            frame_buf = std::move(other.frame_buf);
+            alive = other.alive;
+            other.alive = false;
+        }
+        return *this;
+    }
+
+    endpoint_state(const endpoint_state&) = delete;
+    endpoint_state& operator=(const endpoint_state&) = delete;
+};
+
+template <class Transport, class Msg>
+PARLEY_DETAIL_NOINLINE result<void> core_send(endpoint_state<Transport>& state, const Msg& msg) {
+    if constexpr (codec_is_fixed_v<Msg> && codec_fixed_size_v<Msg> <= 128) {
+        std::uint8_t stack_buf[128];
+        codec<Msg>::encode_fixed(msg, stack_buf);
+        return write_frame(state.transport, stack_buf,
+                           codec_fixed_size_v<Msg>);
+    } else {
+        state.encode_buf.clear();
+        encode_into<Msg>(msg, state.encode_buf);
+        return write_frame(state.transport, state.encode_buf.data(),
+                           state.encode_buf.size());
+    }
+}
+
+template <class Transport, class Msg, std::size_t MaxFrame>
+PARLEY_DETAIL_NOINLINE result<Msg> core_recv(endpoint_state<Transport>& state) {
+    if (auto r = read_frame_into(state.transport, MaxFrame, state.frame_buf);
+        !r) {
+        return r.error_info();
+    }
+    auto decoded = codec<Msg>::decode(state.frame_buf.data(),
+                                      state.frame_buf.size());
+    if (!decoded) {
+        error_info info = decoded.error_info();
+        if (info.observed == 0) {
+            info.observed = context_u32(state.frame_buf.size());
+        }
+        return info;
+    }
+    return decoded;
+}
+
+template <class Transport>
+PARLEY_DETAIL_NOINLINE result<void> core_send_index(endpoint_state<Transport>& state,
+                             std::uint32_t index) {
+    std::uint8_t payload[4];
+    store_le32(payload, index);
+    return write_frame(state.transport, payload, 4);
+}
+
+template <class Transport, std::size_t MaxFrame>
+PARLEY_DETAIL_NOINLINE result<std::uint32_t> core_recv_index(endpoint_state<Transport>& state,
+                                      std::size_t branch_count) {
+    if (auto r = read_frame_into(state.transport, MaxFrame, state.frame_buf);
+        !r) {
+        return r.error_info();
+    }
+    if (state.frame_buf.size() != 4) {
+        return error_info{error::protocol_violation, 4,
+                          context_u32(state.frame_buf.size())};
+    }
+    const std::uint32_t index = load_le32(state.frame_buf.data());
+    if (index >= branch_count) {
+        return error_info{error::protocol_violation,
+                          context_u32(branch_count), index};
+    }
+    return index;
+}
+
 }  // namespace detail
 
 template <class P, class Transport, std::size_t MaxFrame>
@@ -287,41 +391,22 @@ public:
     static constexpr std::size_t max_frame = MaxFrame;
 
     explicit endpoint(Transport transport)
-        : transport_(std::move(transport)) {}
+        : state_(std::move(transport)) {}
 
     endpoint(const endpoint&) = delete;
     endpoint& operator=(const endpoint&) = delete;
 
-    endpoint(endpoint&& other) noexcept(
-        std::is_nothrow_move_constructible_v<Transport>)
-        : transport_(std::move(other.transport_)),
-          encode_buf_(std::move(other.encode_buf_)),
-          frame_buf_(std::move(other.frame_buf_)),
-          alive_(other.alive_) {
-        other.alive_ = false;
-    }
+    endpoint(endpoint&&) noexcept(
+        std::is_nothrow_move_constructible_v<Transport>) = default;
 
-    endpoint& operator=(endpoint&& other) noexcept(
-        std::is_nothrow_move_assignable_v<Transport>) {
-        if (this != &other) {
-            transport_ = std::move(other.transport_);
-            encode_buf_ = std::move(other.encode_buf_);
-            frame_buf_ = std::move(other.frame_buf_);
-            alive_ = other.alive_;
-            other.alive_ = false;
-        }
-        return *this;
-    }
+    endpoint& operator=(endpoint&&) noexcept(
+        std::is_nothrow_move_assignable_v<Transport>) = default;
 
-    // Constructs an endpoint adopting a transport and the
-    // reusable buffers of a consumed endpoint. Used by the
-    // offer machinery to continue a session in a branch
-    // state without losing buffer capacity.
-    static endpoint adopt(Transport&& transport,
-                          std::vector<std::uint8_t>&& encode_buf,
-                          std::vector<std::uint8_t>&& frame_buf) {
-        return endpoint(std::move(transport), std::move(encode_buf),
-                        std::move(frame_buf));
+    // Constructs an endpoint adopting the session state of
+    // a consumed endpoint. Used by the offer machinery to
+    // continue a session in a branch state.
+    static endpoint adopt(detail::endpoint_state<Transport>&& state) {
+        return endpoint(std::move(state));
     }
 
     ~endpoint() = default;
@@ -329,10 +414,10 @@ public:
     // True until this endpoint is consumed by an operation or
     // moved from. Operations on a consumed endpoint return
     // error::invalid_state.
-    bool alive() const noexcept { return alive_; }
+    bool alive() const noexcept { return state_.alive; }
 
     template <class Msg>
-    auto send(Msg&& msg) && -> result<endpoint<detail::next_t<P>, Transport, MaxFrame>> {
+    PARLEY_DETAIL_NOINLINE auto send(Msg&& msg) && -> result<endpoint<detail::next_t<P>, Transport, MaxFrame>> {
         detail::assert_send_head<P>();
         // Guarded by the head kind so that exactly one
         // curated diagnostic fires: on a non-send head the
@@ -345,53 +430,31 @@ public:
                 std::is_same_v<std::decay_t<Msg>, detail::head_msg_t<P>>,
             "parley: wrong message type for send; the protocol's next "
             "send carries a different type");
-        if (!alive_) return error::invalid_state;
-        alive_ = false;
+        if (!state_.alive) return error::invalid_state;
+        state_.alive = false;
         // The if constexpr keeps a mismatched Msg from
         // cascading into encode() conversion errors after
         // the curated asserts above have fired.
         if constexpr (std::is_same_v<std::decay_t<Msg>,
                                      detail::head_msg_t<P>>) {
-            using MsgT = detail::head_msg_t<P>;
-            result<void> written;
-            if constexpr (detail::codec_is_fixed_v<MsgT> &&
-                          detail::codec_fixed_size_v<MsgT> <= 128) {
-                std::uint8_t stack_buf[128];
-                codec<MsgT>::encode_fixed(msg, stack_buf);
-                written = detail::write_frame(
-                    transport_, stack_buf,
-                    detail::codec_fixed_size_v<MsgT>);
-            } else {
-                encode_buf_.clear();
-                detail::encode_into<MsgT>(msg, encode_buf_);
-                written = detail::write_frame(transport_,
-                                              encode_buf_.data(),
-                                              encode_buf_.size());
+            if (auto r = detail::core_send<Transport,
+                                           detail::head_msg_t<P>>(state_,
+                                                                  msg);
+                !r) {
+                return r.error_info();
             }
-            if (!written) return written.error_info();
         }
         return take_next<detail::next_t<P>>();
     }
 
-    auto recv() && -> result<std::pair<detail::head_msg_t<P>,
+    PARLEY_DETAIL_NOINLINE auto recv() && -> result<std::pair<detail::head_msg_t<P>,
                                        endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
         detail::assert_recv_head<P>();
-        if (!alive_) return error::invalid_state;
-        alive_ = false;
-        if (auto r = detail::read_frame_into(transport_, MaxFrame,
-                                             frame_buf_);
-            !r) {
-            return r.error_info();
-        }
-        auto decoded = codec<detail::head_msg_t<P>>::decode(
-            frame_buf_.data(), frame_buf_.size());
-        if (!decoded) {
-            error_info info = decoded.error_info();
-            if (info.observed == 0) {
-                info.observed = detail::context_u32(frame_buf_.size());
-            }
-            return info;
-        }
+        if (!state_.alive) return error::invalid_state;
+        state_.alive = false;
+        auto decoded = detail::core_recv<Transport, detail::head_msg_t<P>,
+                                         MaxFrame>(state_);
+        if (!decoded) return decoded.error_info();
         return std::pair<detail::head_msg_t<P>,
                          endpoint<detail::next_t<P>, Transport, MaxFrame>>(
             std::move(decoded).value(), take_next<detail::next_t<P>>());
@@ -406,48 +469,35 @@ public:
     }
 
     template <class Label>
-    auto select() && -> result<endpoint<detail::branch_cont_t<P, Label>, Transport, MaxFrame>> {
+    PARLEY_DETAIL_NOINLINE auto select() && -> result<endpoint<detail::branch_cont_t<P, Label>, Transport, MaxFrame>> {
         detail::assert_select_head<P>();
         static_assert(detail::head_kind_v<P> != detail::head_kind::select ||
                           detail::branch_index_v<P, Label> !=
                               static_cast<std::size_t>(-1),
                       "parley: select label is not a branch of this "
                       "protocol choice");
-        if (!alive_) return error::invalid_state;
-        alive_ = false;
-        std::uint8_t payload[4];
-        detail::store_le32(
-            payload,
-            static_cast<std::uint32_t>(detail::branch_index_v<P, Label>));
-        if (auto r = detail::write_frame(transport_, payload, 4); !r) {
+        if (!state_.alive) return error::invalid_state;
+        state_.alive = false;
+        if (auto r = detail::core_send_index(
+                state_,
+                static_cast<std::uint32_t>(
+                    detail::branch_index_v<P, Label>));
+            !r) {
             return r.error_info();
         }
         return take_next<detail::branch_cont_t<P, Label>>();
     }
 
-    auto offer() && -> result<detail::offer_variant_t<detail::head_t<P>, Transport, MaxFrame>> {
+    PARLEY_DETAIL_NOINLINE auto offer() && -> result<detail::offer_variant_t<detail::head_t<P>, Transport, MaxFrame>> {
         detail::assert_offer_head<P>();
-        if (!alive_) return error::invalid_state;
-        alive_ = false;
-        if (auto r = detail::read_frame_into(transport_, MaxFrame,
-                                             frame_buf_);
-            !r) {
-            return r.error_info();
-        }
-        if (frame_buf_.size() != 4) {
-            return error_info{error::protocol_violation, 4,
-                              detail::context_u32(frame_buf_.size())};
-        }
-        const std::uint32_t index = detail::load_le32(frame_buf_.data());
-        if (index >= detail::branch_count_v<P>) {
-            return error_info{
-                error::protocol_violation,
-                detail::context_u32(detail::branch_count_v<P>), index};
-        }
+        if (!state_.alive) return error::invalid_state;
+        state_.alive = false;
+        auto index = detail::core_recv_index<Transport, MaxFrame>(
+            state_, detail::branch_count_v<P>);
+        if (!index) return index.error_info();
         return detail::make_offered<detail::head_t<P>, Transport,
-                                    MaxFrame>::make(
-            index, std::move(transport_), std::move(encode_buf_),
-            std::move(frame_buf_));
+                                    MaxFrame>::make(index.value(),
+                                                    std::move(state_));
     }
 
     // offer() + visit in one step, with a compile-time check
@@ -492,26 +542,20 @@ private:
     template <class, class, std::size_t>
     friend class endpoint;
 
-    // Next-state construction: carries the transport and the
-    // reusable buffers over so steady-state operations do
-    // not allocate.
-    endpoint(Transport&& transport, std::vector<std::uint8_t>&& encode_buf,
-             std::vector<std::uint8_t>&& frame_buf)
-        : transport_(std::move(transport)),
-          encode_buf_(std::move(encode_buf)),
-          frame_buf_(std::move(frame_buf)) {}
+    // Next-state construction from the session state. The
+    // operation that produced this state succeeded, so the
+    // adopted state is live again.
+    explicit endpoint(detail::endpoint_state<Transport>&& state)
+        : state_(std::move(state)) {
+        state_.alive = true;
+    }
 
     template <class Next>
     endpoint<Next, Transport, MaxFrame> take_next() {
-        return endpoint<Next, Transport, MaxFrame>(
-            std::move(transport_), std::move(encode_buf_),
-            std::move(frame_buf_));
+        return endpoint<Next, Transport, MaxFrame>(std::move(state_));
     }
 
-    Transport transport_;
-    std::vector<std::uint8_t> encode_buf_;
-    std::vector<std::uint8_t> frame_buf_;
-    bool alive_ = true;
+    detail::endpoint_state<Transport> state_;
 };
 
 // A connected pair of dual endpoints over memory_transport.

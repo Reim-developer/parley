@@ -22,12 +22,23 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <new>
 #include <string>
 #include <type_traits>
 #include <utility>
-#include <variant>
 
 namespace parley {
+
+#if defined(_MSC_VER)
+#define PARLEY_DETAIL_NOINLINE __declspec(noinline)
+#define PARLEY_DETAIL_COLD
+#elif defined(__GNUC__) || defined(__clang__)
+#define PARLEY_DETAIL_NOINLINE __attribute__((noinline))
+#define PARLEY_DETAIL_COLD __attribute__((cold))
+#else
+#define PARLEY_DETAIL_NOINLINE
+#define PARLEY_DETAIL_COLD
+#endif
 
 enum class error {
     ok = 0,
@@ -89,88 +100,130 @@ inline std::uint32_t context_u32(std::size_t v) noexcept {
     return v > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(v);
 }
 
+template <class T>
+struct dependent_false : std::false_type {};
+
 }  // namespace detail
 
 template <class T, class E = error>
 class result {
-    // With E == error the failure state stores the full
-    // error_info; other error types are stored as-is.
-    // (Types are ::parley::-qualified: the error() and
-    // error_info() members hide the type names in class
-    // scope.)
-    using stored_error = std::conditional_t<
-        std::is_same_v<E, ::parley::error>, ::parley::error_info, E>;
-
-    static stored_error store(E err) {
-        if constexpr (std::is_same_v<E, ::parley::error>) {
-            return ::parley::error_info{err, 0, 0};
-        } else {
-            return err;
-        }
-    }
-
 public:
     using value_type = T;
     using error_type = E;
 
-    result(T value) : storage_(std::in_place_index<0>, std::move(value)) {}
-    result(E err) : storage_(std::in_place_index<1>, store(err)) {}
+    result(T value) : has_(true) { new (storage_) T(std::move(value)); }
+
+    result(E err) noexcept : err_(err), has_(false) {
+        if constexpr (std::is_same_v<E, ::parley::error>) {
+            info_ = ::parley::error_info{err, 0, 0};
+        }
+    }
 
     template <class U = E,
               std::enable_if_t<std::is_same_v<U, ::parley::error>, int> = 0>
-    result(::parley::error_info info)
-        : storage_(std::in_place_index<1>, info) {}
+    result(::parley::error_info info) noexcept
+        : err_(info.code), info_(info), has_(false) {}
 
-    result(const result&) = default;
-    result(result&&) = default;
-    result& operator=(const result&) = default;
-    result& operator=(result&&) = default;
+    result(const result& other)
+        : err_(other.err_), info_(other.info_), has_(other.has_) {
+        if constexpr (std::is_copy_constructible_v<T>) {
+            if (has_) new (storage_) T(other.value_ref());
+        } else {
+            static_assert(detail::dependent_false<T>::value,
+                          "parley: result<T> is not copyable because T "
+                          "is not copyable; move the result instead");
+        }
+    }
 
-    bool has_value() const noexcept { return storage_.index() == 0; }
-    explicit operator bool() const noexcept { return has_value(); }
+    result(result&& other) noexcept(
+        std::is_nothrow_move_constructible_v<T>)
+        : err_(other.err_), info_(other.info_), has_(other.has_) {
+        if (has_) new (storage_) T(std::move(other.value_ref()));
+    }
+
+    result& operator=(const result& other) {
+        if (this != &other) {
+            if constexpr (std::is_copy_constructible_v<T>) {
+                destroy();
+                err_ = other.err_;
+                info_ = other.info_;
+                has_ = false;
+                if (other.has_) {
+                    new (storage_) T(other.value_ref());
+                    has_ = true;
+                }
+            } else {
+                static_assert(detail::dependent_false<T>::value,
+                              "parley: result<T> is not copyable because "
+                              "T is not copyable; move the result "
+                              "instead");
+            }
+        }
+        return *this;
+    }
+
+    result& operator=(result&& other) noexcept(
+        std::is_nothrow_move_constructible_v<T>) {
+        if (this != &other) {
+            destroy();
+            err_ = other.err_;
+            info_ = other.info_;
+            has_ = false;
+            if (other.has_) {
+                new (storage_) T(std::move(other.value_ref()));
+                has_ = true;
+            }
+        }
+        return *this;
+    }
+
+    ~result() { destroy(); }
+
+    bool has_value() const noexcept { return has_; }
+    explicit operator bool() const noexcept { return has_; }
 
     T& value() & {
         check();
-        return std::get<0>(storage_);
+        return value_ref();
     }
     const T& value() const& {
         check();
-        return std::get<0>(storage_);
+        return value_ref();
     }
     T&& value() && {
         check();
-        return std::get<0>(std::move(storage_));
+        return std::move(value_ref());
     }
 
-    E error() const noexcept {
-        if (has_value()) return E{};
-        if constexpr (std::is_same_v<E, ::parley::error>) {
-            return std::get<1>(storage_).code;
-        } else {
-            return std::get<1>(storage_);
-        }
-    }
+    E error() const noexcept { return has_ ? E{} : err_; }
 
     // Full failure record. Meaningful when E is parley::error;
     // returns a default error_info otherwise or on success.
     ::parley::error_info error_info() const noexcept {
-        if (has_value()) return {};
-        if constexpr (std::is_same_v<E, ::parley::error>) {
-            return std::get<1>(storage_);
-        } else {
-            return {};
-        }
+        return has_ ? ::parley::error_info{} : info_;
     }
 
 private:
-    void check() const {
-        if (!has_value()) {
+    T& value_ref() { return *reinterpret_cast<T*>(storage_); }
+    const T& value_ref() const {
+        return *reinterpret_cast<const T*>(storage_);
+    }
+
+    void destroy() {
+        if (has_) value_ref().~T();
+    }
+
+    PARLEY_DETAIL_NOINLINE PARLEY_DETAIL_COLD void check() const {
+        if (!has_) {
             assert(false && "parley: value() called on a failed result");
             std::abort();
         }
     }
 
-    std::variant<T, stored_error> storage_;
+    alignas(T) unsigned char storage_[sizeof(T)];
+    E err_{};
+    ::parley::error_info info_{};
+    bool has_ = false;
 };
 
 template <class E>
