@@ -73,6 +73,10 @@ result<void> write_all(Transport& t, const std::uint8_t* data,
 template <class Transport>
 result<void> write_frame(Transport& t, const std::uint8_t* payload,
                          std::size_t size) {
+    if (size > 0xffffffffu) {
+        return error_info{error::frame_too_large, 0xffffffffu,
+                          context_u32(size)};
+    }
     std::uint8_t header[4];
     store_le32(header, static_cast<std::uint32_t>(size));
     if (auto r = write_all(t, header, 4); !r) return r;

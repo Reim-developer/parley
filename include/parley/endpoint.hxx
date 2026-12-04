@@ -307,16 +307,27 @@ struct endpoint_state {
     endpoint_state& operator=(const endpoint_state&) = delete;
 };
 
-template <class Transport, class Msg>
+template <class Transport, class Msg, std::size_t MaxFrame>
 PARLEY_DETAIL_NOINLINE result<void> core_send(endpoint_state<Transport>& state, const Msg& msg) {
     if constexpr (codec_is_fixed_v<Msg> && codec_fixed_size_v<Msg> <= 128) {
-        std::uint8_t stack_buf[128];
-        codec<Msg>::encode_fixed(msg, stack_buf);
-        return write_frame(state.transport, stack_buf,
-                           codec_fixed_size_v<Msg>);
+        if constexpr (codec_fixed_size_v<Msg> > MaxFrame) {
+            return error_info{error::frame_too_large,
+                              context_u32(MaxFrame),
+                              context_u32(codec_fixed_size_v<Msg>)};
+        } else {
+            std::uint8_t stack_buf[128];
+            codec<Msg>::encode_fixed(msg, stack_buf);
+            return write_frame(state.transport, stack_buf,
+                               codec_fixed_size_v<Msg>);
+        }
     } else {
         state.encode_buf.clear();
         encode_into<Msg>(msg, state.encode_buf);
+        if (state.encode_buf.size() > MaxFrame) {
+            return error_info{error::frame_too_large,
+                              context_u32(MaxFrame),
+                              context_u32(state.encode_buf.size())};
+        }
         return write_frame(state.transport, state.encode_buf.data(),
                            state.encode_buf.size());
     }
@@ -440,8 +451,8 @@ public:
                                      detail::head_msg_t<P>> &&
                       detail::has_codec_v<detail::head_msg_t<P>>) {
             if (auto r = detail::core_send<Transport,
-                                           detail::head_msg_t<P>>(state_,
-                                                                  msg);
+                                           detail::head_msg_t<P>,
+                                           MaxFrame>(state_, msg);
                 !r) {
                 return r.error_info();
             }
