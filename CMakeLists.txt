@@ -14,6 +14,7 @@ endif()
 option(PARLEY_BUILD_TESTS "Build parley tests" ${PARLEY_TOP_LEVEL})
 option(PARLEY_BUILD_EXAMPLES "Build parley examples" ${PARLEY_TOP_LEVEL})
 option(PARLEY_INSTALL "Install parley" ${PARLEY_TOP_LEVEL})
+option(PARLEY_FUZZING "Build the libFuzzer target" OFF)
 
 add_library(parley INTERFACE)
 add_library(parley::parley ALIAS parley)
@@ -155,6 +156,15 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(mp_send_after_end
         mp_send_after_end.cxx
         "parley: protocol has ended")
+endif()
+
+if(PARLEY_FUZZING)
+    add_executable(fuzz_frame fuzz/fuzz_frame.cxx)
+    target_link_libraries(fuzz_frame PRIVATE parley)
+    target_compile_options(fuzz_frame PRIVATE
+        -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+    target_link_options(fuzz_frame PRIVATE
+        -fsanitize=fuzzer,address,undefined)
 endif()
 
 if(PARLEY_BUILD_EXAMPLES)
