@@ -123,27 +123,67 @@ the explicit `select<Quit>()` form remains.
 
 ## Compile-time cost
 
-Template metaprogramming is the mechanism, so compile time
-is measured like a benchmark. Example translation units
-compile in roughly 1.4–2.7 s (gcc/clang, C++17/C++20,
--O2); a generated 50-step sequential protocol and a
-5-deep nested recursion compile in about 1.3 s. The
-metafunctions are linear structural recursions; the main
-cost drivers are the standard headers parley pulls in
-(`<variant>`, `<condition_variable>` for the memory
-transport), not the protocol algebra.
+Measured with gcc 13.3, C++17, -O2. Example translation
+units compile in 1.4–2.6 s. Protocol types alone are
+cheap: a generated 400-step sequential protocol with its
+dual compiles in 0.7 s, because the head and duality
+metafunctions unfold lazily. Executing every step costs
+per-step endpoint instantiation: generated programs
+performing 50, 100, and 200 sequential steps compile in
+6.6 s, 13.0 s, and 29.7 s respectively, with the majority
+of the time in optimization and code generation of the
+per-state endpoint instantiations. Reducing per-state
+instantiation cost is a v0.2 objective (see Scope and
+roadmap).
+
+## Runtime cost
+
+Each send encodes into a freshly allocated buffer and
+each receive allocates the frame payload: one allocation
+per operation (measured: 4.0 allocations per
+send/recv/send/recv round trip over the memory transport).
+Eliminating steady-state allocation — reusable endpoint
+buffers and stack encoding for fixed-size codecs — is a
+v0.2 objective.
 
 ## Scope and roadmap
 
-v0.1.0 is binary (two-party) session types. Deliberately
-out of scope, in roadmap order:
+v0.1 is binary (two-party) session types. The v0.2 scope,
+in order:
 
-- **Multiparty session types (v0.2)**: a global protocol
-  over named roles, projected to per-role local types,
-  with compile-time checks that the projection is
-  well-formed (every choice is known to the roles it
-  affects). This is the main theoretical step beyond
-  binary duality.
+- **Multiparty session types**: a global protocol over
+  named roles, projected to per-role local types by
+  `project_t<G, Role>`. Projection checks are compile-time:
+  every choice must be known to the roles it affects, and
+  branch merges for uninvolved roles must be compatible;
+  non-projectable global protocols are rejected with
+  curated diagnostics. Endpoints are per role, over a
+  role-addressed transport.
+- **Zero steady-state allocation**: reusable encode and
+  frame buffers owned by the endpoint; fixed-size codecs
+  encode without allocation. Target: zero allocations per
+  operation after warm-up.
+- **Lower per-state compile cost**: endpoint operations
+  delegate to a runtime core instantiated per
+  (transport, message) pair rather than per protocol
+  state, so code generation cost stops scaling with
+  protocol length.
+- **Codec coverage**: built-in codecs for
+  `std::vector<T>`, `std::optional<T>`, `std::array<T, N>`,
+  scoped enums, and pairs/tuples of codec-supported types.
+- **Error context**: runtime errors carry the expected and
+  observed values where applicable (frame length, branch
+  index).
+- **Verification**: a libFuzzer target for framing and
+  codec decoding; property tests over generated protocols
+  (duality involution, execution of generated legal
+  traces, rejection of sampled illegal traces).
+
+Later, in roadmap order:
+
+- **Coroutine endpoints (C++20 layer)**: `co_await` forms
+  of send/recv over the same protocol algebra; the C++17
+  synchronous core is unchanged.
 - **Subtyping**: using an endpoint where a supertype
   protocol is expected (e.g. an offer with extra branches).
 - **Asynchronous subtyping / buffering**: relaxing strict
@@ -152,6 +192,7 @@ out of scope, in roadmap order:
   protocol version is dual-compatible with the old one
   where intended.
 
-Non-goals: I/O and transports beyond the in-memory pair,
-serialization frameworks (codecs stay a thin customization
-point), and runtime protocol reflection.
+Non-goals: I/O in the core library (transports remain
+user-provided; adapters ship as examples), serialization
+frameworks (codecs stay a thin customization point), and
+runtime protocol reflection.
