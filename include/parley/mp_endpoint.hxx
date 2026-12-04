@@ -596,10 +596,10 @@ public:
     }
 
     template <class... Hs,
-              std::enable_if_t<(detail::is_tagged_handler<
-                                    std::decay_t<Hs>>::value &&
-                                ...),
-                               int> = 0>
+              std::enable_if_t<
+                  std::conjunction_v<detail::is_tagged_handler<
+                      std::decay_t<Hs>>...>,
+                  int> = 0>
     [[nodiscard]] auto match(Hs&&... hs) && {
         return std::move(*this).match(
             detail::make_overload_set(std::forward<Hs>(hs)...));
