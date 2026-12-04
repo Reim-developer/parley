@@ -193,7 +193,7 @@ public:
     // through unchanged.
     template <class F>
     auto transform(F&& fn) && {
-        using U = std::decay_t<std::invoke_result_t<F&, T&&>>;
+        using U = std::decay_t<detail::call_result_t<F&, T&&>>;
         using step_t = flow_step<EP, U, Chain>;
         if (retryable()) {
             return step_t{detail::retry_tag{},
@@ -234,7 +234,7 @@ public:
 
     template <class Msg>
     [[nodiscard]] auto send(Msg&& msg) && {
-        using next_t = typename std::decay_t<std::invoke_result_t<
+        using next_t = typename std::decay_t<detail::call_result_t<
             detail::flow_send_op, EP&&, Msg>>::value_type;
         if (!state_) return flow_chain<next_t>{state_.error_info()};
         return flow_chain<next_t>{
@@ -243,7 +243,7 @@ public:
 
     template <class Label>
     [[nodiscard]] auto select(Label label) && {
-        using next_t = typename std::decay_t<std::invoke_result_t<
+        using next_t = typename std::decay_t<detail::call_result_t<
             detail::flow_select_op, EP&&, Label>>::value_type;
         if (!state_) return flow_chain<next_t>{state_.error_info()};
         return flow_chain<next_t>{
@@ -259,7 +259,7 @@ public:
     // on success; on would_block it is retryable.
     [[nodiscard]] auto recv() && {
         using recv_result = std::decay_t<
-            std::invoke_result_t<detail::flow_recv_op, EP&&>>;
+            detail::call_result_t<detail::flow_recv_op, EP&&>>;
         using received_t = typename recv_result::value_type;
         using step_t = flow_step<EP, received_t, flow_chain<EP>>;
         if (!state_) return step_t{state_.error_info()};
@@ -280,7 +280,7 @@ public:
         auto step = std::move(*this).recv();
         using received_t = typename decltype(step)::value_type;
         using normalized = std::decay_t<decltype(detail::flow_normalize(
-            std::declval<std::decay_t<std::invoke_result_t<F&, received_t&&>>>()))>;
+            std::declval<std::decay_t<detail::call_result_t<F&, received_t&&>>>()))>;
         using next_ep = typename normalized::value_type;
         using step_t = flow_step<EP, next_ep, flow_chain<EP>>;
         if (step.retryable()) {
@@ -299,7 +299,7 @@ public:
     template <class F>
     [[nodiscard]] auto match(F&& f) && {
         using match_result = std::decay_t<
-            std::invoke_result_t<detail::flow_match_op, EP&&, F>>;
+            detail::call_result_t<detail::flow_match_op, EP&&, F>>;
         if (!state_) return match_result{state_.error_info()};
         return std::move(state_).value().match(std::forward<F>(f));
     }
@@ -340,7 +340,7 @@ public:
 
     template <class To, class Msg>
     [[nodiscard]] auto send_to(To to, Msg&& msg) && {
-        using next_t = typename std::decay_t<std::invoke_result_t<
+        using next_t = typename std::decay_t<detail::call_result_t<
             detail::mp_flow_send_op, EP&&, To, Msg>>::value_type;
         if (!state_) return mp_flow_chain<next_t>{state_.error_info()};
         return mp_flow_chain<next_t>{std::move(state_).value().send_to(
@@ -349,7 +349,7 @@ public:
 
     template <class Label>
     [[nodiscard]] auto select(Label label) && {
-        using next_t = typename std::decay_t<std::invoke_result_t<
+        using next_t = typename std::decay_t<detail::call_result_t<
             detail::mp_flow_select_op, EP&&, Label>>::value_type;
         if (!state_) return mp_flow_chain<next_t>{state_.error_info()};
         return mp_flow_chain<next_t>{
@@ -359,7 +359,7 @@ public:
     template <class From>
     [[nodiscard]] auto recv_from(From from) && {
         using recv_result = std::decay_t<
-            std::invoke_result_t<detail::mp_flow_recv_op, EP&&, From>>;
+            detail::call_result_t<detail::mp_flow_recv_op, EP&&, From>>;
         using received_t = typename recv_result::value_type;
         using step_t = flow_step<EP, received_t, mp_flow_chain<EP>>;
         if (!state_) return step_t{state_.error_info()};
@@ -377,7 +377,7 @@ public:
         auto step = std::move(*this).recv_from(from);
         using received_t = typename decltype(step)::value_type;
         using normalized = std::decay_t<decltype(detail::flow_normalize(
-            std::declval<std::decay_t<std::invoke_result_t<F&, received_t&&>>>()))>;
+            std::declval<std::decay_t<detail::call_result_t<F&, received_t&&>>>()))>;
         using next_ep = typename normalized::value_type;
         using step_t = flow_step<EP, next_ep, mp_flow_chain<EP>>;
         if (step.retryable()) {
@@ -393,7 +393,7 @@ public:
     template <class F>
     [[nodiscard]] auto match(F&& f) && {
         using match_result = std::decay_t<
-            std::invoke_result_t<detail::mp_flow_match_op, EP&&, F>>;
+            detail::call_result_t<detail::mp_flow_match_op, EP&&, F>>;
         if (!state_) return match_result{state_.error_info()};
         return std::move(state_).value().match(std::forward<F>(f));
     }

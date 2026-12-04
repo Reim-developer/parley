@@ -88,7 +88,7 @@ struct handler_result {
 
 template <class F, class Offered>
 struct handler_result<F, Offered, true> {
-    using type = std::invoke_result_t<
+    using type = detail::call_result_t<
         F&, decltype(std::move(std::declval<Offered&&>().endpoint))>;
 };
 
@@ -277,8 +277,8 @@ struct safe_invoke_result {
 };
 
 template <class V, class A>
-struct safe_invoke_result<V, A, std::void_t<std::invoke_result_t<V, A>>> {
-    using type = std::invoke_result_t<V, A>;
+struct safe_invoke_result<V, A, std::void_t<detail::call_result_t<V, A>>> {
+    using type = detail::call_result_t<V, A>;
 };
 
 template <class V, class A>

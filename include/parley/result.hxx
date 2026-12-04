@@ -107,6 +107,19 @@ inline std::uint32_t context_u32(std::size_t v) noexcept {
 template <class T>
 struct dependent_false : std::false_type {};
 
+// Call-result deduction through a function template's
+// trailing return type. std::invoke_result_t hard-errors
+// (C2794/C2938) on MSVC for some generic-lambda callables
+// instead of yielding the return type; deducing through
+// this probe's decltype does not.
+template <class F, class... Args>
+auto call_probe(F&& f, Args&&... args)
+    -> decltype(f(std::forward<Args>(args)...));
+
+template <class F, class... Args>
+using call_result_t =
+    decltype(call_probe(std::declval<F>(), std::declval<Args>()...));
+
 }  // namespace detail
 
 template <class T, class E = error>
@@ -149,14 +162,14 @@ public:
 
     template <class F>
     auto and_then(F&& f) && {
-        using next_result = std::decay_t<std::invoke_result_t<F&>>;
+        using next_result = std::decay_t<detail::call_result_t<F&>>;
         if (!has_) return next_result(error_info());
         return f();
     }
 
     template <class F>
     auto transform(F&& f) && {
-        using U = std::decay_t<std::invoke_result_t<F&>>;
+        using U = std::decay_t<detail::call_result_t<F&>>;
         if (!has_) return result<U>(error_info());
         if constexpr (std::is_void_v<U>) {
             f();
@@ -289,14 +302,14 @@ public:
     // and f is not called.
     template <class F>
     auto and_then(F&& f) && {
-        using next_result = std::decay_t<std::invoke_result_t<F&, T&&>>;
+        using next_result = std::decay_t<detail::call_result_t<F&, T&&>>;
         if (!has_) return next_result(error_info());
         return f(std::move(*this).value());
     }
 
     template <class F>
     auto transform(F&& f) && {
-        using U = std::decay_t<std::invoke_result_t<F&, T&&>>;
+        using U = std::decay_t<detail::call_result_t<F&, T&&>>;
         if (!has_) return result<U>(error_info());
         if constexpr (std::is_void_v<U>) {
             f(std::move(*this).value());

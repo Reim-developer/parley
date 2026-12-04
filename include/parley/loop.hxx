@@ -44,12 +44,12 @@ namespace detail {
 // body in a decltype: MSVC rejects decltype(body(...)) for
 // generic-lambda bodies (C2064) and, under a deduced return
 // type, instantiates the discarded if-constexpr branch
-// (C2512/C3487). std::invoke_result_t plus an explicit
-// trailing return type avoid both.
+// (C2512/C3487). call_result_t plus an explicit trailing
+// return type avoid both.
 template <class EP, class Body>
 struct loop_traits {
     using outcome_result =
-        std::decay_t<std::invoke_result_t<Body&, std::decay_t<EP>&&>>;
+        std::decay_t<detail::call_result_t<Body&, std::decay_t<EP>&&>>;
     using outcome = typename outcome_result::value_type;
     using type = typename outcome::result_type;
 };
