@@ -49,6 +49,9 @@ enum class error {
     decode_failed,       // codec rejected the payload bytes
     protocol_violation,  // peer sent a branch label outside the protocol
     invalid_state,       // operation on a consumed (moved-from) endpoint
+    would_block,         // non-blocking transport has no byte available;
+                         // the endpoint is not consumed and the
+                         // operation may be retried
 };
 
 inline const char* to_string(error e) noexcept {
@@ -61,6 +64,7 @@ inline const char* to_string(error e) noexcept {
         case error::decode_failed: return "decode_failed";
         case error::protocol_violation: return "protocol_violation";
         case error::invalid_state: return "invalid_state";
+        case error::would_block: return "would_block";
     }
     return "unknown";
 }

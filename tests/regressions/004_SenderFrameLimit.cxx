@@ -22,7 +22,9 @@ struct recording_transport {
         sink->insert(sink->end(), data, data + size);
         return true;
     }
-    std::size_t recv_bytes(std::uint8_t*, std::size_t) { return 0; }
+    parley::recv_outcome recv_bytes(std::uint8_t*, std::size_t) {
+        return {parley::recv_status::closed, 0};
+    }
 };
 
 }  // namespace

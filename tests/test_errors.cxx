@@ -13,12 +13,18 @@
 namespace {
 
 // Transport that replays a fixed byte script, then reports
-// peer-closed (recv returns 0). send_bytes optionally fails.
+// peer-closed. send_bytes optionally fails. would_blocks
+// makes that many recv calls report would_block first;
+// chunk caps bytes per recv; would_block_after_chunk inserts
+// a would_block between chunks.
 struct scripted_transport {
     std::vector<std::uint8_t> incoming;
     std::size_t pos = 0;
     bool fail_sends = false;
     std::vector<std::uint8_t> sent;
+    int would_blocks = 0;
+    std::size_t chunk = 0;
+    bool would_block_after_chunk = false;
 
     scripted_transport() = default;
     explicit scripted_transport(std::vector<std::uint8_t> script)
@@ -30,12 +36,19 @@ struct scripted_transport {
         return true;
     }
 
-    std::size_t recv_bytes(std::uint8_t* data, std::size_t size) {
+    parley::recv_outcome recv_bytes(std::uint8_t* data, std::size_t size) {
+        if (would_blocks > 0) {
+            --would_blocks;
+            return {parley::recv_status::would_block, 0};
+        }
         const std::size_t avail = incoming.size() - pos;
-        const std::size_t n = size < avail ? size : avail;
-        if (n > 0) std::memcpy(data, incoming.data() + pos, n);
+        std::size_t n = size < avail ? size : avail;
+        if (chunk > 0 && n > chunk) n = chunk;
+        if (n == 0) return {parley::recv_status::closed, 0};
+        std::memcpy(data, incoming.data() + pos, n);
         pos += n;
-        return n;
+        if (would_block_after_chunk) would_blocks = 1;
+        return {parley::recv_status::bytes, n};
     }
 };
 
@@ -187,6 +200,92 @@ TEST(Errors, ValidFrameAfterHostileLengthIsNotRead) {
     auto r = std::move(ep).recv();
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error(), parley::error::frame_too_large);
+}
+
+TEST(WouldBlock, RecvRetriesWithoutConsuming) {
+    // Msg{n} encodes as one framed uint32 field: 8 bytes.
+    auto bytes = frame_of(parley::codec<Msg>::encode(Msg{77}));
+    scripted_transport t{bytes};
+    t.would_blocks = 2;
+    parley::endpoint<recv_proto, scripted_transport> ep{std::move(t)};
+
+    auto r1 = std::move(ep).recv();
+    ASSERT_FALSE(r1);
+    EXPECT_EQ(r1.error(), parley::error::would_block);
+    EXPECT_TRUE(ep.alive());
+
+    auto r2 = std::move(ep).recv();
+    ASSERT_FALSE(r2);
+    EXPECT_EQ(r2.error(), parley::error::would_block);
+    EXPECT_TRUE(ep.alive());
+
+    auto r3 = std::move(ep).recv();
+    ASSERT_TRUE(r3);
+    EXPECT_EQ(r3.value().first.n, 77u);
+    EXPECT_FALSE(ep.alive());
+}
+
+TEST(WouldBlock, MidFrameResume) {
+    // Bytes arrive two at a time with a would_block between
+    // chunks: header and payload assembly must resume.
+    auto bytes = frame_of(parley::codec<Msg>::encode(Msg{1234}));
+    scripted_transport t{bytes};
+    t.chunk = 2;
+    t.would_block_after_chunk = true;
+    parley::endpoint<recv_proto, scripted_transport> ep{std::move(t)};
+
+    auto r = std::move(ep).recv();
+    int retries = 0;
+    while (!r && r.error() == parley::error::would_block) {
+        EXPECT_TRUE(ep.alive());
+        r = std::move(ep).recv();
+        ++retries;
+        ASSERT_LT(retries, 20);
+    }
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r.value().first.n, 1234u);
+    EXPECT_GT(retries, 0);
+}
+
+TEST(WouldBlock, OfferRetriesWithoutConsuming) {
+    using proto = parley::offer<parley::branch<Yes, parley::end>,
+                                parley::branch<No, parley::end>>;
+    std::vector<std::uint8_t> payload(4);
+    parley::detail::store_le32(payload.data(), 1);  // No
+    scripted_transport t{frame_of(payload)};
+    t.would_blocks = 1;
+    parley::endpoint<proto, scripted_transport> ep{std::move(t)};
+
+    auto r1 = std::move(ep).offer();
+    ASSERT_FALSE(r1);
+    EXPECT_EQ(r1.error(), parley::error::would_block);
+    EXPECT_TRUE(ep.alive());
+
+    auto r2 = std::move(ep).offer();
+    ASSERT_TRUE(r2);
+    EXPECT_TRUE((std::holds_alternative<parley::offered<
+                     No, parley::endpoint<parley::end, scripted_transport>>>(
+        r2.value())));
+}
+
+TEST(WouldBlock, FailureAfterWouldBlockStillConsumes) {
+    // A would_block followed by a truncated frame: the real
+    // failure consumes the endpoint as usual.
+    auto bytes = frame_of(parley::codec<Msg>::encode(Msg{5}));
+    bytes.resize(bytes.size() - 3);
+    scripted_transport t{bytes};
+    t.would_blocks = 1;
+    parley::endpoint<recv_proto, scripted_transport> ep{std::move(t)};
+
+    auto r1 = std::move(ep).recv();
+    ASSERT_FALSE(r1);
+    EXPECT_EQ(r1.error(), parley::error::would_block);
+    EXPECT_TRUE(ep.alive());
+
+    auto r2 = std::move(ep).recv();
+    ASSERT_FALSE(r2);
+    EXPECT_EQ(r2.error(), parley::error::truncated_frame);
+    EXPECT_FALSE(ep.alive());
 }
 
 }  // namespace

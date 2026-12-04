@@ -5,14 +5,26 @@
 // parley does no I/O. A transport is any user type with:
 //
 //     bool send_bytes(const std::uint8_t* data, std::size_t size);
-//     std::size_t recv_bytes(std::uint8_t* data, std::size_t size);
+//     parley::recv_outcome recv_bytes(std::uint8_t* data,
+//                                     std::size_t size);
 //
 // send_bytes writes all `size` bytes and returns true, or
 // returns false on failure. recv_bytes reads up to `size`
-// bytes and returns how many were read; returning 0 means
-// the peer closed the transport or the transport failed.
-// recv_bytes may block until at least one byte is available
-// or the peer closes.
+// bytes and reports one of four outcomes:
+//
+//   recv_status::bytes       `bytes` bytes were read (1..size)
+//   recv_status::closed      the peer closed the transport
+//   recv_status::would_block no byte is available right now;
+//                            the call may be retried
+//   recv_status::error       the transport failed
+//
+// A blocking transport waits for at least one byte or a close
+// and never reports would_block. A non-blocking transport
+// reports would_block instead of waiting; the endpoint then
+// returns error::would_block without consuming the protocol
+// state, and the operation may be retried. Partial frame
+// data read before a would_block is retained by the endpoint
+// and the retry resumes mid-frame.
 //
 // parley frames every message itself, so stream transports
 // (TCP sockets, pipes) work unchanged:
@@ -45,6 +57,15 @@
 namespace parley {
 
 inline constexpr std::size_t default_max_frame = 16u * 1024u * 1024u;
+
+// Outcome of one transport receive call; see the transport
+// contract above.
+enum class recv_status { bytes, closed, would_block, error };
+
+struct recv_outcome {
+    recv_status status;
+    std::size_t bytes = 0;
+};
 
 namespace detail {
 
@@ -83,42 +104,76 @@ result<void> write_frame(Transport& t, const std::uint8_t* payload,
     return write_all(t, payload, size);
 }
 
-// Reads exactly `size` bytes. `at_frame_start` distinguishes a
-// clean peer close between frames (peer_closed) from a close
-// in the middle of a frame (truncated_frame, with the byte
-// count received as the observed context).
+// Reads exactly `size` bytes, advancing `got` as bytes arrive
+// so a would_block return resumes where it stopped.
+// `at_frame_start` distinguishes a clean peer close between
+// frames (peer_closed) from a close in the middle of a frame
+// (truncated_frame, with the byte count received as the
+// observed context).
 template <class Transport>
 result<void> read_exact(Transport& t, std::uint8_t* data, std::size_t size,
-                        bool at_frame_start) {
-    std::size_t got = 0;
+                        std::size_t& got, bool at_frame_start) {
     while (got < size) {
-        const std::size_t n = t.recv_bytes(data + got, size - got);
-        if (n == 0) {
-            if (got == 0 && at_frame_start) return error::peer_closed;
-            return error_info{error::truncated_frame, context_u32(size),
-                              context_u32(got)};
+        const recv_outcome r = t.recv_bytes(data + got, size - got);
+        switch (r.status) {
+            case recv_status::bytes:
+                if (r.bytes == 0 || r.bytes > size - got) {
+                    return error::transport_error;
+                }
+                got += r.bytes;
+                break;
+            case recv_status::would_block:
+                return error::would_block;
+            case recv_status::closed:
+                if (got == 0 && at_frame_start) return error::peer_closed;
+                return error_info{error::truncated_frame,
+                                  context_u32(size), context_u32(got)};
+            case recv_status::error:
+                return error::transport_error;
         }
-        got += n;
     }
     return {};
 }
 
+// Assembly state for one frame, retained across would_block
+// returns so a retry resumes mid-frame.
+struct frame_progress {
+    std::uint8_t header[4] = {};
+    std::size_t header_got = 0;
+    std::uint32_t length = 0;
+    std::size_t payload_got = 0;
+    bool have_header = false;
+};
+
 template <class Transport>
 result<void> read_frame_into(Transport& t, std::size_t max_frame,
-                             std::vector<std::uint8_t>& out) {
-    std::uint8_t header[4];
-    if (auto r = read_exact(t, header, 4, true); !r) return r.error_info();
-    const std::uint32_t length = load_le32(header);
-    if (length > max_frame) {
-        return error_info{error::frame_too_large, context_u32(max_frame),
-                          length};
+                             std::vector<std::uint8_t>& out,
+                             frame_progress& progress) {
+    if (!progress.have_header) {
+        if (auto r = read_exact(t, progress.header, 4,
+                                progress.header_got, true);
+            !r) {
+            return r.error_info();
+        }
+        progress.length = load_le32(progress.header);
+        if (progress.length > max_frame) {
+            const std::uint32_t length = progress.length;
+            progress = frame_progress{};
+            return error_info{error::frame_too_large,
+                              context_u32(max_frame), length};
+        }
+        out.resize(progress.length);
+        progress.payload_got = 0;
+        progress.have_header = true;
     }
-    out.resize(length);
-    if (length > 0) {
-        if (auto r = read_exact(t, out.data(), length, false); !r) {
+    if (progress.length > 0) {
+        if (auto r = read_exact(t, out.data(), progress.length,
+                                progress.payload_got, false);
+            !r) {
             return r.error_info();
         }
     }
+    progress = frame_progress{};
     return {};
 }
 
@@ -126,7 +181,8 @@ template <class Transport>
 result<std::vector<std::uint8_t>> read_frame(Transport& t,
                                              std::size_t max_frame) {
     std::vector<std::uint8_t> payload;
-    if (auto r = read_frame_into(t, max_frame, payload); !r) {
+    frame_progress progress;
+    if (auto r = read_frame_into(t, max_frame, payload, progress); !r) {
         return r.error_info();
     }
     return payload;
@@ -212,13 +268,15 @@ public:
         return true;
     }
 
-    std::size_t recv_bytes(std::uint8_t* data, std::size_t size) {
-        if (!state_ || size == 0) return 0;
+    recv_outcome recv_bytes(std::uint8_t* data, std::size_t size) {
+        if (!state_ || size == 0) return {recv_status::closed, 0};
         std::unique_lock<std::mutex> lock(state_->mutex);
         state_->cv.wait(lock, [&] {
             return !state_->inbox[side_].empty() || state_->closed[1 - side_];
         });
-        return state_->inbox[side_].pop(data, size);
+        const std::size_t n = state_->inbox[side_].pop(data, size);
+        if (n == 0) return {recv_status::closed, 0};
+        return {recv_status::bytes, n};
     }
 
     void close() {

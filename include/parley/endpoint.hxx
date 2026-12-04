@@ -20,9 +20,16 @@
 // no longer known. Using a consumed endpoint again returns
 // error::invalid_state at runtime, never undefined behavior.
 //
+// One exception: when a non-blocking transport reports
+// would_block during recv/offer, the operation returns
+// error::would_block and the endpoint is NOT consumed —
+// no byte was lost and the protocol state is unchanged, so
+// the same operation may be retried on the same endpoint
+// object. Partial frame data is retained across the retry.
+//
 // Transport requirements (checked at compile time):
 //     bool send_bytes(const std::uint8_t*, std::size_t);
-//     std::size_t recv_bytes(std::uint8_t*, std::size_t);
+//     parley::recv_outcome recv_bytes(std::uint8_t*, std::size_t);
 // See transport.hxx for the exact contract and framing.
 
 #include <cstddef>
@@ -73,7 +80,7 @@ struct transport_shape<
           std::is_convertible_v<decltype(std::declval<T&>().recv_bytes(
                                     std::declval<std::uint8_t*>(),
                                     std::declval<std::size_t>())),
-                                std::size_t>> {};
+                                recv_outcome>> {};
 
 template <class T>
 inline constexpr bool transport_shape_v = transport_shape<T>::value;
@@ -277,6 +284,7 @@ struct endpoint_state {
     Transport transport;
     std::vector<std::uint8_t> encode_buf;
     std::vector<std::uint8_t> frame_buf;
+    frame_progress progress;
     bool alive = true;
 
     endpoint_state() = default;
@@ -287,6 +295,7 @@ struct endpoint_state {
         : transport(std::move(other.transport)),
           encode_buf(std::move(other.encode_buf)),
           frame_buf(std::move(other.frame_buf)),
+          progress(other.progress),
           alive(other.alive) {
         other.alive = false;
     }
@@ -297,6 +306,7 @@ struct endpoint_state {
             transport = std::move(other.transport);
             encode_buf = std::move(other.encode_buf);
             frame_buf = std::move(other.frame_buf);
+            progress = other.progress;
             alive = other.alive;
             other.alive = false;
         }
@@ -335,7 +345,8 @@ PARLEY_DETAIL_NOINLINE result<void> core_send(endpoint_state<Transport>& state, 
 
 template <class Transport, class Msg, std::size_t MaxFrame>
 PARLEY_DETAIL_NOINLINE result<Msg> core_recv(endpoint_state<Transport>& state) {
-    if (auto r = read_frame_into(state.transport, MaxFrame, state.frame_buf);
+    if (auto r = read_frame_into(state.transport, MaxFrame, state.frame_buf,
+                        state.progress);
         !r) {
         return r.error_info();
     }
@@ -362,7 +373,8 @@ PARLEY_DETAIL_NOINLINE result<void> core_send_index(endpoint_state<Transport>& s
 template <class Transport, std::size_t MaxFrame>
 PARLEY_DETAIL_NOINLINE result<std::uint32_t> core_recv_index(endpoint_state<Transport>& state,
                                       std::size_t branch_count) {
-    if (auto r = read_frame_into(state.transport, MaxFrame, state.frame_buf);
+    if (auto r = read_frame_into(state.transport, MaxFrame, state.frame_buf,
+                        state.progress);
         !r) {
         return r.error_info();
     }
@@ -392,7 +404,8 @@ class endpoint {
     static_assert(detail::transport_shape_v<Transport>,
                   "parley: transport must provide "
                   "bool send_bytes(const std::uint8_t*, std::size_t) and "
-                  "std::size_t recv_bytes(std::uint8_t*, std::size_t)");
+                  "parley::recv_outcome recv_bytes(std::uint8_t*, "
+                  "std::size_t)");
     // Instantiating the head forces the unguarded-recursion check.
     static_assert(sizeof(detail::head_t<P>) > 0, "parley: invalid protocol");
 
@@ -470,7 +483,14 @@ public:
             auto decoded =
                 detail::core_recv<Transport, detail::head_msg_t<P>,
                                   MaxFrame>(state_);
-            if (!decoded) return decoded.error_info();
+            if (!decoded) {
+                // would_block is not a failure: the endpoint
+                // stays alive and the recv may be retried.
+                if (decoded.error() == error::would_block) {
+                    state_.alive = true;
+                }
+                return decoded.error_info();
+            }
             return std::pair<
                 detail::head_msg_t<P>,
                 endpoint<detail::next_t<P>, Transport, MaxFrame>>(
@@ -515,7 +535,12 @@ public:
         state_.alive = false;
         auto index = detail::core_recv_index<Transport, MaxFrame>(
             state_, detail::branch_count_v<P>);
-        if (!index) return index.error_info();
+        if (!index) {
+            if (index.error() == error::would_block) {
+                state_.alive = true;
+            }
+            return index.error_info();
+        }
         return detail::make_offered<detail::head_t<P>, Transport,
                                     MaxFrame>::make(index.value(),
                                                     std::move(state_));
