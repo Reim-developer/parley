@@ -331,18 +331,20 @@ struct match_traits<Visitor, P, Transport, MaxFrame, B0, Rest...> {
     // loop-shaped value (again/done/loop_outcome/result of
     // one/error) and the named result types agree, match
     // returns result<loop_outcome<EP, R>>.
-    using loop_ep = endpoint<P, Transport, MaxFrame>;
     using unify = loop_unify<
-        loop_ep, return_type,
+        return_type,
         safe_invoke_result_t<
             Visitor&,
             offered<typename Rest::label,
                     endpoint<typename Rest::cont, Transport,
                              MaxFrame>>&&>...>;
     static constexpr bool loop_unified =
-        unify::all_shaped && unify::has_r && !unify::conflict;
+        unify::all_shaped && unify::has_ep && unify::has_r &&
+        !unify::ep_conflict && !unify::r_conflict;
     static constexpr bool loop_conflict =
-        unify::all_shaped && unify::conflict;
+        unify::all_shaped && !unify::ep_conflict && unify::r_conflict;
+    using loop_ep = std::conditional_t<unify::has_ep,
+                                       typename unify::ep_type, endpoint<P, Transport, MaxFrame>>;
     using loop_r = typename unify::r_type;
 
     using value_type = std::conditional_t<

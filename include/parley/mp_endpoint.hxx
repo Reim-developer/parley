@@ -303,18 +303,19 @@ struct mp_match_traits {
                     typename first_branch::cont>>;
     using return_type = safe_invoke_result_t<Visitor&, first_alt&&>;
 
-    using loop_ep = mp_endpoint<G, Role, Transport, MaxFrame, Local>;
     using unify = loop_unify<
-        loop_ep,
         safe_invoke_result_t<
             Visitor&,
             mp_offered<typename B::label,
                        mp_endpoint<G, Role, Transport, MaxFrame,
                                    typename B::cont>>&&>...>;
     static constexpr bool loop_unified =
-        unify::all_shaped && unify::has_r && !unify::conflict;
+        unify::all_shaped && unify::has_ep && unify::has_r &&
+        !unify::ep_conflict && !unify::r_conflict;
     static constexpr bool loop_conflict =
-        unify::all_shaped && unify::conflict;
+        unify::all_shaped && !unify::ep_conflict && unify::r_conflict;
+    using loop_ep = std::conditional_t<unify::has_ep,
+                                       typename unify::ep_type, mp_endpoint<G, Role, Transport, MaxFrame, Local>>;
     using loop_r = typename unify::r_type;
 
     using value_type = std::conditional_t<

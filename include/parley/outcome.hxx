@@ -137,110 +137,147 @@ result<loop_outcome<EP, R>> to_loop_result(U&& u) {
     }
 }
 
-// Classification of one handler return type U against the
-// loop endpoint type EP.
-template <class U, class EP, class = void>
+// Classification of one handler return type U: whether it
+// is loop-shaped, and the loop endpoint type and result
+// type it names, if any. The loop endpoint type is deduced
+// from the handlers (again_outcome and loop_outcome name
+// it), because match() may be called on an endpoint whose
+// protocol type is the unfolded offer rather than the rec.
+template <class U, class = void>
 struct loop_shape {
     static constexpr bool shaped = false;
+    static constexpr bool has_ep = false;
     static constexpr bool has_r = false;
+    using ep_type = void;
     using r_type = void;
 };
 
 // A flow_step carrying a loop-shaped value is itself
 // loop-shaped, so match handlers and loop bodies can
 // return chain results directly.
-template <class U, class EP>
-struct loop_shape<U, EP, std::enable_if_t<is_flow_step_v<U>>> {
-    using inner = loop_shape<typename U::value_type, EP>;
+template <class U>
+struct loop_shape<U, std::enable_if_t<is_flow_step_v<U>>> {
+    using inner = loop_shape<typename U::value_type>;
     static constexpr bool shaped = inner::shaped;
+    static constexpr bool has_ep = inner::has_ep;
     static constexpr bool has_r = inner::has_r;
+    using ep_type = typename inner::ep_type;
     using r_type = typename inner::r_type;
 };
 
 template <class EP>
-struct loop_shape<again_outcome<EP>, EP> {
+struct loop_shape<again_outcome<EP>> {
     static constexpr bool shaped = true;
+    static constexpr bool has_ep = true;
     static constexpr bool has_r = false;
+    using ep_type = EP;
     using r_type = void;
 };
 
-template <class R, class EP>
-struct loop_shape<done_outcome<R>, EP> {
+template <class R>
+struct loop_shape<done_outcome<R>> {
     static constexpr bool shaped = true;
+    static constexpr bool has_ep = false;
     static constexpr bool has_r = true;
+    using ep_type = void;
     using r_type = R;
 };
 
 template <class EP, class R>
-struct loop_shape<loop_outcome<EP, R>, EP> {
+struct loop_shape<loop_outcome<EP, R>> {
     static constexpr bool shaped = true;
+    static constexpr bool has_ep = true;
     static constexpr bool has_r = true;
+    using ep_type = EP;
     using r_type = R;
 };
 
 template <class EP, class R>
-struct loop_shape<result<loop_outcome<EP, R>>, EP> {
+struct loop_shape<result<loop_outcome<EP, R>>> {
     static constexpr bool shaped = true;
+    static constexpr bool has_ep = true;
     static constexpr bool has_r = true;
+    using ep_type = EP;
     using r_type = R;
 };
 
-template <class EP>
-struct loop_shape<error_info, EP> {
+template <>
+struct loop_shape<error_info> {
     static constexpr bool shaped = true;
+    static constexpr bool has_ep = false;
     static constexpr bool has_r = false;
+    using ep_type = void;
     using r_type = void;
 };
 
-template <class EP>
-struct loop_shape<error, EP> {
+template <>
+struct loop_shape<error> {
     static constexpr bool shaped = true;
+    static constexpr bool has_ep = false;
     static constexpr bool has_r = false;
+    using ep_type = void;
     using r_type = void;
 };
 
 struct loop_no_r {};
 
 // Unification over a pack of handler return types: unified
-// when every return is loop-shaped, at least one names R,
-// and every named R agrees. conflict when every return is
-// loop-shaped but named R types disagree.
-template <class EP, class... Us>
+// when every return is loop-shaped, at least one names the
+// loop endpoint type, at least one names R, and every named
+// endpoint type and R agrees. r_conflict when every return
+// is loop-shaped, the endpoint type is named and agrees,
+// but named R types disagree.
+template <class... Us>
 struct loop_unify;
 
-template <class EP>
-struct loop_unify<EP> {
+template <>
+struct loop_unify<> {
     static constexpr bool all_shaped = true;
+    static constexpr bool has_ep = false;
     static constexpr bool has_r = false;
-    static constexpr bool conflict = false;
+    static constexpr bool ep_conflict = false;
+    static constexpr bool r_conflict = false;
+    using ep_type = void;
     using r_type = loop_no_r;
 };
 
-template <class EP, class U, class... Rest>
-struct loop_unify<EP, U, Rest...> {
-    using shape = loop_shape<std::decay_t<U>, EP>;
-    using rest = loop_unify<EP, Rest...>;
+template <class U, class... Rest>
+struct loop_unify<U, Rest...> {
+    using shape = loop_shape<std::decay_t<U>>;
+    using rest = loop_unify<Rest...>;
     static constexpr bool all_shaped = shape::shaped && rest::all_shaped;
+    static constexpr bool has_ep = shape::has_ep || rest::has_ep;
     static constexpr bool has_r = shape::has_r || rest::has_r;
-    static constexpr bool conflict =
-        rest::conflict ||
+    static constexpr bool ep_conflict =
+        rest::ep_conflict ||
+        (shape::has_ep && rest::has_ep &&
+         !std::is_same_v<typename shape::ep_type, typename rest::ep_type>);
+    static constexpr bool r_conflict =
+        rest::r_conflict ||
         (shape::has_r && rest::has_r &&
          !std::is_same_v<typename shape::r_type, typename rest::r_type>);
+    using ep_type = std::conditional_t<shape::has_ep, typename shape::ep_type,
+                                       typename rest::ep_type>;
     using r_type = std::conditional_t<shape::has_r, typename shape::r_type,
                                       typename rest::r_type>;
 };
 
-template <class EP, class... Us>
+template <class... Us>
 inline constexpr bool loop_unified_v =
-    loop_unify<EP, Us...>::all_shaped && loop_unify<EP, Us...>::has_r &&
-    !loop_unify<EP, Us...>::conflict;
+    loop_unify<Us...>::all_shaped && loop_unify<Us...>::has_ep &&
+    loop_unify<Us...>::has_r && !loop_unify<Us...>::ep_conflict &&
+    !loop_unify<Us...>::r_conflict;
 
-template <class EP, class... Us>
+template <class... Us>
 inline constexpr bool loop_conflict_v =
-    loop_unify<EP, Us...>::all_shaped && loop_unify<EP, Us...>::conflict;
+    loop_unify<Us...>::all_shaped && loop_unify<Us...>::has_ep &&
+    !loop_unify<Us...>::ep_conflict && loop_unify<Us...>::r_conflict;
 
-template <class EP, class... Us>
-using loop_unified_r_t = typename loop_unify<EP, Us...>::r_type;
+template <class... Us>
+using loop_unified_ep_t = typename loop_unify<Us...>::ep_type;
+
+template <class... Us>
+using loop_unified_r_t = typename loop_unify<Us...>::r_type;
 
 }  // namespace detail
 }  // namespace parley
