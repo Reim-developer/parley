@@ -1,24 +1,18 @@
 # parley design
 
-## Why session types
+## Model
 
-Two programs that communicate must agree on a script: who
-sends what, in which order, and which choices each side may
-make. In ordinary C++ that script lives in documentation,
-comments, and runtime checks, so script violations —
-sending before authenticating, answering twice, forgetting
-a branch — surface as deadlocks and desynchronization in
-production.
-
-Session types write the script once, as a type. The
-endpoint's type is its position in the script; each
-operation moves the endpoint to the next position, and
-operations the script forbids at the current position do
-not exist on that type. The peer's script is the dual,
-derived mechanically, so the two sides cannot disagree
-about the script itself. What remains at runtime is only
-what types cannot know: whether the transport works and
-whether the peer's bytes decode.
+A session protocol specifies, for one side of a two-party
+conversation, the sequence of sends, receives, and choices
+that side performs. parley represents the protocol as a
+C++ type. An endpoint's type is its position in the
+protocol; each operation consumes the endpoint and returns
+it at the next position. An operation not permitted at the
+current position does not compile. The peer's protocol is
+the dual of the local protocol, computed by `dual_t`, so
+both sides are derived from one definition. Runtime checks
+cover only what types cannot determine: transport success
+and decodability of the peer's bytes.
 
 ## Protocol algebra
 
@@ -103,9 +97,8 @@ labels are covered by hostile-peer tests.
 
 ## Diagnostics strategy
 
-Diagnostics are a designed surface, because a session
-types library whose errors are template traces will not be
-used. The techniques, in order of importance:
+Diagnostics are part of the specified interface. The
+techniques, in order of importance:
 
 1. Per-case `static_assert` messages naming the expected
    operation ("parley: protocol expects recv here, not
