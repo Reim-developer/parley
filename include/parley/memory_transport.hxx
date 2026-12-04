@@ -22,53 +22,6 @@ namespace parley {
 
 namespace detail {
 
-// Byte queue over a reusable buffer: capacity grows to the
-// high-water mark and is retained, so steady-state push/pop
-// does not allocate.
-struct byte_queue {
-    std::vector<std::uint8_t> buf;
-    std::size_t head = 0;
-    std::size_t tail = 0;
-
-    bool empty() const { return head == tail; }
-    std::size_t size() const { return tail - head; }
-
-    void push(const std::uint8_t* data, std::size_t n) {
-        if (tail + n > buf.size()) {
-            const std::size_t live = size();
-            if (live + n <= buf.size()) {
-                if (live > 0) {
-                    std::memmove(buf.data(), buf.data() + head, live);
-                }
-            } else {
-                std::size_t cap = buf.empty() ? 256 : buf.size() * 2;
-                while (cap < live + n) cap *= 2;
-                std::vector<std::uint8_t> next(cap);
-                if (live > 0) {
-                    std::memcpy(next.data(), buf.data() + head, live);
-                }
-                buf.swap(next);
-            }
-            head = 0;
-            tail = live;
-        }
-        if (n > 0) std::memcpy(buf.data() + tail, data, n);
-        tail += n;
-    }
-
-    std::size_t pop(std::uint8_t* out, std::size_t n) {
-        const std::size_t avail = size();
-        const std::size_t take = n < avail ? n : avail;
-        if (take > 0) std::memcpy(out, buf.data() + head, take);
-        head += take;
-        if (head == tail) {
-            head = 0;
-            tail = 0;
-        }
-        return take;
-    }
-};
-
 }  // namespace detail
 
 class memory_transport {
