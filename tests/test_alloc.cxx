@@ -24,6 +24,18 @@ std::atomic<std::size_t> g_allocs{0};
 
 }  // namespace
 
+// Counting replaces the global operator new. Under
+// AddressSanitizer the sanitizer owns the allocator, so
+// the replacement is disabled and the tests run their
+// round trips without the count assertion.
+#if defined(__SANITIZE_ADDRESS__) || \
+    (defined(__has_feature) && __has_feature(address_sanitizer))
+#define PARLEY_TEST_ALLOC_COUNTING 0
+#else
+#define PARLEY_TEST_ALLOC_COUNTING 1
+#endif
+
+#if PARLEY_TEST_ALLOC_COUNTING
 void* operator new(std::size_t n) {
     g_allocs.fetch_add(1, std::memory_order_relaxed);
     void* p = std::malloc(n);
@@ -33,6 +45,7 @@ void* operator new(std::size_t n) {
 
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#endif
 
 namespace {
 
@@ -94,7 +107,9 @@ TEST(Alloc, FixedSizeRoundTripsDoNotAllocate) {
     ASSERT_TRUE(ok);
     g_allocs.store(0, std::memory_order_relaxed);
     ASSERT_TRUE(round_trips(std::move(e), std::move(f), 1000, M{1}, M{2}));
+#if PARLEY_TEST_ALLOC_COUNTING
     EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#endif
 }
 
 TEST(Alloc, StringRoundTripsDoNotAllocate) {
@@ -116,7 +131,9 @@ TEST(Alloc, StringRoundTripsDoNotAllocate) {
     g_allocs.store(0, std::memory_order_relaxed);
     ASSERT_TRUE(round_trips(std::move(c), std::move(d), 1000,
                             std::string("ping"), std::string("pong")));
+#if PARLEY_TEST_ALLOC_COUNTING
     EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#endif
 }
 
 }  // namespace
