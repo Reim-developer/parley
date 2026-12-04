@@ -109,15 +109,35 @@ private:
     std::variant<EP, stored> state_;
 };
 
+namespace detail {
+
+// Deduces a loop body's outcome types without invoking the
+// body in a decltype: MSVC rejects decltype(body(...)) for
+// generic-lambda bodies (C2064) and, under a deduced return
+// type, instantiates the discarded if-constexpr branch
+// (C2512/C3487). std::invoke_result_t plus an explicit
+// trailing return type avoid both.
+template <class EP, class Body>
+struct loop_traits {
+    using outcome_result =
+        std::decay_t<std::invoke_result_t<Body&, std::decay_t<EP>&&>>;
+    using outcome = typename outcome_result::value_type;
+    using type = typename outcome::result_type;
+};
+
+}  // namespace detail
+
 // Drives `body` until it returns done(value) or an error.
 // `body` is called as body(std::move(endpoint)) and must
 // return result<loop_outcome<EP, R>> where EP is the
 // endpoint's type. Returns result<R>.
 template <class EP, class Body>
-auto loop(EP&& ep, Body&& body) {
-    using outcome_result = std::decay_t<decltype(body(std::move(ep)))>;
-    using outcome = typename outcome_result::value_type;
-    using R = typename outcome::result_type;
+auto loop(EP&& ep, Body&& body)
+    -> result<typename detail::loop_traits<EP, Body>::type> {
+    using traits = detail::loop_traits<EP, Body>;
+    using outcome_result = typename traits::outcome_result;
+    using outcome = typename traits::outcome;
+    using R = typename traits::type;
     static_assert(
         std::is_same_v<typename outcome::endpoint_type, std::decay_t<EP>>,
         "parley: loop body must return loop_outcome<EP, R> with EP "
