@@ -224,8 +224,13 @@ struct memcpy_codec {
 
 }  // namespace detail
 
+// long double is excluded from the arithmetic codec: the x87
+// 80-bit format carries indeterminate padding bits, so no portable
+// encoding exists. It is rejected at send/recv with a curated
+// diagnostic; a user specialization remains available.
 template <class T>
-struct codec<T, std::enable_if_t<std::is_arithmetic_v<T>>>
+struct codec<T, std::enable_if_t<std::is_arithmetic_v<T> &&
+                                 !std::is_same_v<T, long double>>>
     : detail::arithmetic_codec<T> {};
 
 template <class T>
@@ -265,5 +270,34 @@ struct codec<std::vector<std::uint8_t>> {
         return std::vector<std::uint8_t>(data, data + size);
     }
 };
+
+namespace detail {
+
+// True when codec<T> provides encode/decode. A type with no codec
+// leaves codec<T> incomplete and this trait false.
+template <class T, class = void>
+struct has_codec : std::false_type {};
+
+template <class T>
+struct has_codec<
+    T, std::void_t<decltype(codec<T>::encode(std::declval<const T&>())),
+                   decltype(codec<T>::decode(
+                       std::declval<const std::uint8_t*>(),
+                       std::declval<std::size_t>()))>> : std::true_type {};
+
+template <class T>
+inline constexpr bool has_codec_v = has_codec<T>::value;
+
+// Curated rejection of message types with no usable codec.
+// long double is named specifically: it is arithmetic, so a
+// built-in encoding is reasonably expected, and none exists.
+template <class T>
+constexpr void assert_message_codec() {
+    static_assert(!std::is_same_v<T, long double> || has_codec_v<T>,
+                  "parley: no portable encoding for long double; "
+                  "specialize parley::codec<T>");
+}
+
+}  // namespace detail
 
 }  // namespace parley

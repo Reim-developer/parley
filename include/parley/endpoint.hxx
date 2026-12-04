@@ -430,13 +430,15 @@ public:
                 std::is_same_v<std::decay_t<Msg>, detail::head_msg_t<P>>,
             "parley: wrong message type for send; the protocol's next "
             "send carries a different type");
+        detail::assert_message_codec<detail::head_msg_t<P>>();
         if (!state_.alive) return error::invalid_state;
         state_.alive = false;
         // The if constexpr keeps a mismatched Msg from
         // cascading into encode() conversion errors after
         // the curated asserts above have fired.
         if constexpr (std::is_same_v<std::decay_t<Msg>,
-                                     detail::head_msg_t<P>>) {
+                                     detail::head_msg_t<P>> &&
+                      detail::has_codec_v<detail::head_msg_t<P>>) {
             if (auto r = detail::core_send<Transport,
                                            detail::head_msg_t<P>>(state_,
                                                                   msg);
@@ -450,14 +452,22 @@ public:
     PARLEY_DETAIL_NOINLINE auto recv() && -> result<std::pair<detail::head_msg_t<P>,
                                        endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
         detail::assert_recv_head<P>();
+        detail::assert_message_codec<detail::head_msg_t<P>>();
         if (!state_.alive) return error::invalid_state;
         state_.alive = false;
-        auto decoded = detail::core_recv<Transport, detail::head_msg_t<P>,
-                                         MaxFrame>(state_);
-        if (!decoded) return decoded.error_info();
-        return std::pair<detail::head_msg_t<P>,
-                         endpoint<detail::next_t<P>, Transport, MaxFrame>>(
-            std::move(decoded).value(), take_next<detail::next_t<P>>());
+        if constexpr (detail::has_codec_v<detail::head_msg_t<P>>) {
+            auto decoded =
+                detail::core_recv<Transport, detail::head_msg_t<P>,
+                                  MaxFrame>(state_);
+            if (!decoded) return decoded.error_info();
+            return std::pair<
+                detail::head_msg_t<P>,
+                endpoint<detail::next_t<P>, Transport, MaxFrame>>(
+                std::move(decoded).value(),
+                take_next<detail::next_t<P>>());
+        } else {
+            return error::decode_failed;
+        }
     }
 
     // Chooses a branch of a select. The label is a tag type;

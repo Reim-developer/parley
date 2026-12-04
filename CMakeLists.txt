@@ -102,6 +102,9 @@ if(PARLEY_BUILD_TESTS)
         dual_mismatch.cxx "parley: endpoints are not duals")
     parley_compile_fail_test(unguarded_recursion
         unguarded_recursion.cxx "parley: unguarded recursion")
+    parley_compile_fail_test(long_double_send
+        long_double_send.cxx
+        "parley: no portable encoding for long double")
 endif()
 
 if(PARLEY_BUILD_EXAMPLES)
