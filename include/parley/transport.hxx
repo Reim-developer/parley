@@ -82,7 +82,8 @@ result<void> write_frame(Transport& t, const std::uint8_t* payload,
 
 // Reads exactly `size` bytes. `at_frame_start` distinguishes a
 // clean peer close between frames (peer_closed) from a close
-// in the middle of a frame (truncated_frame).
+// in the middle of a frame (truncated_frame, with the byte
+// count received as the observed context).
 template <class Transport>
 result<void> read_exact(Transport& t, std::uint8_t* data, std::size_t size,
                         bool at_frame_start) {
@@ -91,7 +92,8 @@ result<void> read_exact(Transport& t, std::uint8_t* data, std::size_t size,
         const std::size_t n = t.recv_bytes(data + got, size - got);
         if (n == 0) {
             if (got == 0 && at_frame_start) return error::peer_closed;
-            return error::truncated_frame;
+            return error_info{error::truncated_frame, context_u32(size),
+                              context_u32(got)};
         }
         got += n;
     }
@@ -102,13 +104,16 @@ template <class Transport>
 result<std::vector<std::uint8_t>> read_frame(Transport& t,
                                              std::size_t max_frame) {
     std::uint8_t header[4];
-    if (auto r = read_exact(t, header, 4, true); !r) return r.error();
+    if (auto r = read_exact(t, header, 4, true); !r) return r.error_info();
     const std::uint32_t length = load_le32(header);
-    if (length > max_frame) return error::frame_too_large;
+    if (length > max_frame) {
+        return error_info{error::frame_too_large, context_u32(max_frame),
+                          length};
+    }
     std::vector<std::uint8_t> payload(length);
     if (length > 0) {
         if (auto r = read_exact(t, payload.data(), length, false); !r) {
-            return r.error();
+            return r.error_info();
         }
     }
     return payload;

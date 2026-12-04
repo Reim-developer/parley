@@ -329,7 +329,7 @@ public:
             if (auto r = detail::write_frame(transport_, payload.data(),
                                              payload.size());
                 !r) {
-                return r.error();
+                return r.error_info();
             }
         }
         return endpoint<detail::next_t<P>, Transport, MaxFrame>(
@@ -342,10 +342,17 @@ public:
         if (!alive_) return error::invalid_state;
         alive_ = false;
         auto frame = detail::read_frame(transport_, MaxFrame);
-        if (!frame) return frame.error();
+        if (!frame) return frame.error_info();
         auto decoded = codec<detail::head_msg_t<P>>::decode(
             frame.value().data(), frame.value().size());
-        if (!decoded) return decoded.error();
+        if (!decoded) {
+            error_info info = decoded.error_info();
+            if (info.observed == 0) {
+                info.observed =
+                    detail::context_u32(frame.value().size());
+            }
+            return info;
+        }
         return std::pair<detail::head_msg_t<P>,
                          endpoint<detail::next_t<P>, Transport, MaxFrame>>(
             std::move(decoded).value(),
@@ -376,7 +383,7 @@ public:
             payload,
             static_cast<std::uint32_t>(detail::branch_index_v<P, Label>));
         if (auto r = detail::write_frame(transport_, payload, 4); !r) {
-            return r.error();
+            return r.error_info();
         }
         return endpoint<detail::branch_cont_t<P, Label>, Transport, MaxFrame>(
             std::move(transport_));
@@ -387,12 +394,17 @@ public:
         if (!alive_) return error::invalid_state;
         alive_ = false;
         auto frame = detail::read_frame(transport_, MaxFrame);
-        if (!frame) return frame.error();
-        if (frame.value().size() != 4) return error::protocol_violation;
+        if (!frame) return frame.error_info();
+        if (frame.value().size() != 4) {
+            return error_info{error::protocol_violation, 4,
+                              detail::context_u32(frame.value().size())};
+        }
         const std::uint32_t index =
             detail::load_le32(frame.value().data());
         if (index >= detail::branch_count_v<P>) {
-            return error::protocol_violation;
+            return error_info{
+                error::protocol_violation,
+                detail::context_u32(detail::branch_count_v<P>), index};
         }
         return detail::make_offered<detail::head_t<P>, Transport,
                                     MaxFrame>::make(index,
@@ -417,7 +429,7 @@ public:
                       "parley: offer handlers must all return the same "
                       "type");
         auto offered_r = std::move(*this).offer();
-        if (!offered_r) return offered_r.error();
+        if (!offered_r) return offered_r.error_info();
         // Guarded so a missing or non-uniform handler
         // reports only the curated asserts above, without
         // cascading into std::visit instantiation errors.

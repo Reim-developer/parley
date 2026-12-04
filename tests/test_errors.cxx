@@ -61,6 +61,9 @@ TEST(Errors, TruncatedPayload) {
     auto r = std::move(ep).recv();
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error(), parley::error::truncated_frame);
+    EXPECT_EQ(r.error_info().code, parley::error::truncated_frame);
+    EXPECT_EQ(r.error_info().expected, 4u);
+    EXPECT_EQ(r.error_info().observed, 2u);
 }
 
 TEST(Errors, TruncatedHeader) {
@@ -69,6 +72,8 @@ TEST(Errors, TruncatedHeader) {
     auto r = std::move(ep).recv();
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error(), parley::error::truncated_frame);
+    EXPECT_EQ(r.error_info().expected, 4u);
+    EXPECT_EQ(r.error_info().observed, 2u);
 }
 
 TEST(Errors, PeerClosedBetweenFrames) {
@@ -87,6 +92,8 @@ TEST(Errors, OversizedLengthPrefix) {
     auto r = std::move(ep).recv();
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error(), parley::error::frame_too_large);
+    EXPECT_EQ(r.error_info().expected, 1024u);
+    EXPECT_EQ(r.error_info().observed, 0xffffffffu);
 }
 
 TEST(Errors, DecodeFailureOnGarbagePayload) {
@@ -97,6 +104,7 @@ TEST(Errors, DecodeFailureOnGarbagePayload) {
     auto r = std::move(ep).recv();
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error(), parley::error::decode_failed);
+    EXPECT_EQ(r.error_info().observed, 3u);
 }
 
 TEST(Errors, UnknownBranchLabelIsProtocolViolation) {
@@ -109,6 +117,8 @@ TEST(Errors, UnknownBranchLabelIsProtocolViolation) {
     auto r = std::move(ep).offer();
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error(), parley::error::protocol_violation);
+    EXPECT_EQ(r.error_info().expected, 2u);
+    EXPECT_EQ(r.error_info().observed, 7u);
 }
 
 TEST(Errors, MalformedBranchFrameIsProtocolViolation) {
@@ -119,6 +129,8 @@ TEST(Errors, MalformedBranchFrameIsProtocolViolation) {
     auto r = std::move(ep).offer();
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error(), parley::error::protocol_violation);
+    EXPECT_EQ(r.error_info().expected, 4u);
+    EXPECT_EQ(r.error_info().observed, 2u);
 }
 
 TEST(Errors, SendTransportFailure) {
@@ -140,6 +152,21 @@ TEST(Errors, GarbageBytesDoNotHangOrCrash) {
     ASSERT_FALSE(r);
     // 0xabababab length prefix exceeds the default frame cap.
     EXPECT_EQ(r.error(), parley::error::frame_too_large);
+}
+
+TEST(Errors, ErrorInfoFormatting) {
+    EXPECT_STREQ(parley::to_string(parley::error::frame_too_large),
+              "frame_too_large");
+    EXPECT_EQ(parley::to_string(parley::error_info{
+                  parley::error::frame_too_large, 1024, 5000}),
+              "frame_too_large (expected 1024, observed 5000)");
+    EXPECT_EQ(parley::to_string(parley::error_info{
+                  parley::error::transport_error, 0, 0}),
+              "transport_error");
+    // Success carries a default error_info.
+    parley::result<int> ok{3};
+    EXPECT_EQ(ok.error(), parley::error::ok);
+    EXPECT_EQ(ok.error_info().code, parley::error::ok);
 }
 
 TEST(Errors, ValidFrameAfterHostileLengthIsNotRead) {
