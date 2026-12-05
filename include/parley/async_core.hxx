@@ -220,9 +220,11 @@ struct async_op_state
         }
     }
 
+    void finish(error e) { finish(error_info{e, 0, 0}); }
+
     void cancel() {
         cancelled.store(true, std::memory_order_release);
-        finish(error_info{error::cancelled, 0, 0});
+        finish(error::cancelled);
         channel.abort();
     }
 
@@ -247,12 +249,12 @@ struct async_op_state
             if (has_outcome.load(std::memory_order_seq_cst)) {
                 has_outcome.store(false, std::memory_order_seq_cst);
                 if (!send_ok) {
-                    finish(error_info{error::transport_error, 0, 0});
+                    finish(error::transport_error);
                     break;
                 }
                 ++send_step;
                 if (send_step >= send_peers.size()) {
-                    finish(error_info{error::ok, 0, 0});
+                    finish(error::ok);
                     break;
                 }
             }
@@ -315,60 +317,55 @@ struct async_op_state
     }
 
     // Consumes recv_oc. Returns false when the operation
-    // finished. Error mapping mirrors the synchronous
-    // frame reader (read_exact/read_frame_into).
+    // finished. Validation goes through the shared frame
+    // helpers in framing.hxx, so error mapping matches
+    // the synchronous frame reader exactly.
     bool process_recv_outcome() {
         const recv_outcome o = recv_oc;
         switch (o.status) {
             case recv_status::bytes: {
-                if (o.bytes == 0 || o.bytes > requested) {
-                    finish(error_info{error::transport_error, 0, 0});
+                if (!valid_byte_count(o.bytes, requested)) {
+                    finish(error::transport_error);
                     return false;
                 }
                 if (!have_header) {
                     header_got += o.bytes;
                     if (header_got == 4) {
                         length = load_le32(header);
-                        if (length > max_frame) {
-                            finish(error_info{error::frame_too_large,
-                                              context_u32(max_frame),
-                                              length});
+                        if (auto r = check_frame_length(length,
+                                                        max_frame);
+                            !r) {
+                            finish(r.error_info());
                             return false;
                         }
                         payload.resize(length);
                         have_header = true;
                         if (length == 0) {
-                            finish(error_info{error::ok, 0, 0});
+                            finish(error::ok);
                             return false;
                         }
                     }
                 } else {
                     payload_got += o.bytes;
                     if (payload_got == length) {
-                        finish(error_info{error::ok, 0, 0});
+                        finish(error::ok);
                         return false;
                     }
                 }
                 return true;
             }
             case recv_status::closed:
-                if (!have_header && header_got == 0) {
-                    finish(error_info{error::peer_closed, 0, 0});
-                } else if (!have_header) {
-                    finish(error_info{error::truncated_frame, 4,
-                                      context_u32(header_got)});
-                } else {
-                    finish(error_info{error::truncated_frame,
-                                      context_u32(length),
-                                      context_u32(payload_got)});
-                }
+                finish(closed_frame_info(!have_header,
+                                         have_header ? length : 4,
+                                         have_header ? payload_got
+                                                     : header_got));
                 return false;
             case recv_status::would_block:
             case recv_status::error:
-                finish(error_info{error::transport_error, 0, 0});
+                finish(error::transport_error);
                 return false;
         }
-        finish(error_info{error::transport_error, 0, 0});
+        finish(error::transport_error);
         return false;
     }
 };
@@ -421,7 +418,7 @@ struct op_awaitable {
     bool await_suspend(std::coroutine_handle<> h) {
         st->handle = h;
         if (token.cancelled()) {
-            st->finish(error_info{error::cancelled, 0, 0});
+            st->finish(error::cancelled);
             return false;
         }
         registration = cancellation_registration(
@@ -656,7 +653,7 @@ std::shared_ptr<async_op_state<Channel>> begin_op(Channel&& channel,
     auto st = std::make_shared<async_op_state<Channel>>(
         std::forward<Channel>(channel));
     if (!alive) {
-        st->finish(error_info{error::invalid_state, 0, 0});
+        st->finish(error::invalid_state);
     }
     return st;
 }
@@ -675,10 +672,8 @@ void encode_frame_into(async_op_state<Channel>& st, Msg&& msg) {
         encode_into<MsgType>(converted, st.frame);
     }
     const std::size_t payload = st.frame.size() - 4;
-    if (payload > MaxFrame) {
-        st.finish(error_info{error::frame_too_large,
-                             context_u32(MaxFrame),
-                             context_u32(payload)});
+    if (auto r = check_frame_length(payload, MaxFrame); !r) {
+        st.finish(r.error_info());
         return;
     }
     store_le32(st.frame.data(), static_cast<std::uint32_t>(payload));
@@ -712,16 +707,13 @@ auto decode_builder() {
             auto decoded =
                 codec<Msg>::decode(payload.data(), payload.size());
             if (!decoded) {
-                error_info info = decoded.error_info();
-                if (info.observed == 0) {
-                    info.observed = context_u32(payload.size());
-                }
-                return info;
+                return decode_failed_info(decoded.error_info(),
+                                          payload.size());
             }
             return received<Msg, NextEP>{
                 std::move(decoded).value(), NextEP::adopt(std::move(ch))};
         } else {
-            return error_info{error::decode_failed, 0, 0};
+            return error::decode_failed;
         }
     };
 }
@@ -733,16 +725,10 @@ template <class Variant, class MakeOffered, std::size_t Count>
 auto offer_builder() {
     return [](auto&& ch, std::vector<std::uint8_t>&& payload)
                -> result<Variant> {
-        if (payload.size() != 4) {
-            return error_info{error::protocol_violation, 4,
-                              context_u32(payload.size())};
-        }
-        const std::uint32_t index = load_le32(payload.data());
-        if (index >= Count) {
-            return error_info{error::protocol_violation,
-                              context_u32(Count), index};
-        }
-        return MakeOffered::make(index, std::move(ch));
+        auto index = validate_index_frame(payload.data(), payload.size(),
+                                          Count);
+        if (!index) return index.error_info();
+        return MakeOffered::make(index.value(), std::move(ch));
     };
 }
 

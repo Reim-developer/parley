@@ -262,7 +262,7 @@ public:
                               detail::lhead_msg_t<Local>> ||
                           !std::is_same_v<From,
                                           detail::lhead_role_t<Local>>) {
-                st->finish(error_info{error::decode_failed, 0, 0});
+                st->finish(error::decode_failed);
             }
         }
         alive_ = false;

@@ -173,7 +173,7 @@ public:
         st->max_frame = MaxFrame;
         if (alive_) {
             if constexpr (!detail::has_codec_v<detail::head_msg_t<P>>) {
-                st->finish(error_info{error::decode_failed, 0, 0});
+                st->finish(error::decode_failed);
             }
         }
         alive_ = false;
