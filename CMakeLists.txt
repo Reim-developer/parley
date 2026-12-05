@@ -50,6 +50,10 @@ if(PARLEY_BUILD_TESTS)
         tests/test_mp.cxx
         tests/test_property.cxx
     )
+    # Async tests require C++20 coroutines.
+    if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
+        target_sources(parley_tests PRIVATE tests/test_async.cxx)
+    endif()
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
     if(MSVC)
