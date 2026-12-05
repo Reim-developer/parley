@@ -669,11 +669,13 @@ compile with the operation's diagnostic. The message
 argument of `send` is stored by decayed value in the
 step until it runs.
 
-Each step is a coroutine frame awaiting the previous
-step, in addition to the operation state the raw
-operations allocate. Chains trade one frame per step
-for the sequential syntax; the raw operations remain
-available where allocation matters.
+One coroutine frame drives a whole chain, in
+addition to the operation state the raw operations
+allocate. `recv_then` continuations and `match`
+handlers run in their own coroutine frames, as they
+may await. Measured over the in-memory transport, a
+three-step chain costs about one extra allocation per
+round trip over the raw operations.
 
 `parley::co_mp_flow(ep[, token])` is the multiparty
 chain, with `send_to(Role{}, msg)` / `send_to<To>(msg)`,

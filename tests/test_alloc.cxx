@@ -50,8 +50,15 @@ void* operator new(std::size_t n) {
     return p;
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #endif
 
 namespace {
@@ -194,3 +201,74 @@ TEST(Alloc, FlowChainRoundTripsAllocateNothingAfterWarmup) {
     EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
 #endif
 }
+
+#if defined(__cpp_lib_coroutine) && __cpp_lib_coroutine >= 201902L
+// One coroutine frame drives a whole co_flow chain, so
+// a chain adds about one allocation per round trip over
+// the raw async operations (measured 1.1 over the
+// in-memory transport; the bound leaves slack for
+// standard library variance).
+using async_client_ep =
+    parley::async_endpoint<fixed_proto, parley::async_memory_transport>;
+using async_server_ep = parley::async_endpoint<
+    parley::dual_t<fixed_proto>, parley::async_memory_transport>;
+
+parley::task<parley::result<void>> alloc_async_server(async_server_ep ep,
+                                                      int rounds) {
+    for (int i = 0; i < rounds; ++i) {
+        auto got = co_await std::move(ep).co_recv();
+        if (!got) co_return got.error_info();
+        auto sent = co_await std::move(got).value().next.co_send(
+            M{got.value().msg.n + 1});
+        if (!sent) co_return sent.error_info();
+        ep = std::move(sent).value();
+    }
+    co_return parley::result<void>{};
+}
+
+parley::task<parley::result<void>> alloc_async_raw_client(
+    async_client_ep ep, int rounds) {
+    for (int i = 0; i < rounds; ++i) {
+        auto sent = co_await std::move(ep).co_send(M{1});
+        if (!sent) co_return sent.error_info();
+        auto got = co_await std::move(sent).value().co_recv();
+        if (!got) co_return got.error_info();
+        ep = std::move(got).value().next;
+    }
+    co_return parley::result<void>{};
+}
+
+parley::task<parley::result<void>> alloc_async_flow_client(
+    async_client_ep ep, int rounds) {
+    for (int i = 0; i < rounds; ++i) {
+        auto got = co_await parley::co_flow(std::move(ep)).send(M{1}).recv();
+        if (!got) co_return got.error_info();
+        ep = std::move(got).value().next;
+    }
+    co_return parley::result<void>{};
+}
+
+std::size_t measure_async_allocs(bool flow, int rounds) {
+    auto [server, client] = parley::async_memory_pair<fixed_proto>();
+    auto server_task = alloc_async_server(std::move(server), rounds);
+    server_task.start();
+    g_allocs.store(0, std::memory_order_relaxed);
+    auto r = flow ? parley::sync_wait(
+                        alloc_async_flow_client(std::move(client), rounds))
+                  : parley::sync_wait(
+                        alloc_async_raw_client(std::move(client), rounds));
+    std::size_t n = g_allocs.load(std::memory_order_relaxed);
+    EXPECT_TRUE(r) << parley::to_string(r.error());
+    return n;
+}
+
+TEST(Alloc, AsyncFlowChainDeltaBounded) {
+    measure_async_allocs(false, 2);
+    measure_async_allocs(true, 2);
+    const std::size_t raw = measure_async_allocs(false, 10);
+    const std::size_t flow = measure_async_allocs(true, 10);
+#if PARLEY_TEST_ALLOC_COUNTING
+    EXPECT_LE(flow - raw, 30u);
+#endif
+}
+#endif
