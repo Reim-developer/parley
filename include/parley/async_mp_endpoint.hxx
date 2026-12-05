@@ -154,7 +154,6 @@ class async_mp_endpoint {
 
     using roles_list = typename G::roles_list;
     using channel_type = detail::mp_channel_adapter<T>;
-    using state_type = detail::async_op_state<channel_type>;
 
 public:
     using global_protocol = G;
@@ -218,24 +217,24 @@ public:
             "parley: wrong message type for send_to; the protocol's "
             "next send to this role carries a different type");
         detail::assert_message_codec<detail::lhead_msg_t<Local>>();
-        auto st = make_state();
-        if (!alive_) {
-            st->finish(error_info{error::invalid_state, 0, 0});
-        } else if constexpr (detail::has_codec_v<
-                                 detail::lhead_msg_t<Local>> &&
-                             std::is_same_v<To,
-                                            detail::lhead_role_t<Local>> &&
-                             std::is_constructible_v<
-                                 detail::lhead_msg_t<Local>, Msg&&>) {
-            encode_frame(st, std::forward<Msg>(msg));
-            st->send_peers = {detail::role_index_v<To, roles_list>};
+        auto st = detail::begin_op(std::move(channel_), alive_);
+        if (alive_) {
+            if constexpr (detail::has_codec_v<
+                              detail::lhead_msg_t<Local>> &&
+                          std::is_same_v<To,
+                                         detail::lhead_role_t<Local>> &&
+                          std::is_constructible_v<
+                              detail::lhead_msg_t<Local>, Msg&&>) {
+                detail::encode_frame_into<detail::lhead_msg_t<Local>,
+                                          MaxFrame>(
+                    *st, std::forward<Msg>(msg));
+                st->send_peers = {detail::role_index_v<To, roles_list>};
+            }
         }
         alive_ = false;
         using next =
             async_mp_endpoint<G, Role, T, MaxFrame, detail::lnext_t<Local>>;
-        auto build = [](channel_type&& ch) -> result<next> {
-            return next::adopt(std::move(ch));
-        };
+        auto build = detail::adopt_builder<next>();
         return detail::send_awaitable<channel_type, decltype(build)>{
             st, std::move(token), build};
     }
@@ -255,16 +254,16 @@ public:
                 std::is_same_v<From, detail::lhead_role_t<Local>>,
             "parley: protocol expects recv from a different role here");
         detail::assert_message_codec<detail::lhead_msg_t<Local>>();
-        auto st = make_state();
+        auto st = detail::begin_op(std::move(channel_), alive_);
         st->max_frame = MaxFrame;
         st->peer = detail::role_index_v<From, roles_list>;
-        if (!alive_) {
-            st->finish(error_info{error::invalid_state, 0, 0});
-        } else if constexpr (!detail::has_codec_v<
-                                 detail::lhead_msg_t<Local>> ||
-                             !std::is_same_v<
-                                 From, detail::lhead_role_t<Local>>) {
-            st->finish(error_info{error::decode_failed, 0, 0});
+        if (alive_) {
+            if constexpr (!detail::has_codec_v<
+                              detail::lhead_msg_t<Local>> ||
+                          !std::is_same_v<From,
+                                          detail::lhead_role_t<Local>>) {
+                st->finish(error_info{error::decode_failed, 0, 0});
+            }
         }
         alive_ = false;
         using msg_type = std::conditional_t<
@@ -272,25 +271,7 @@ public:
             detail::lhead_msg_t<Local>, std::monostate>;
         using next =
             async_mp_endpoint<G, Role, T, MaxFrame, detail::lnext_t<Local>>;
-        auto build = [](channel_type&& ch,
-                        std::vector<std::uint8_t>&& payload)
-            -> result<received<msg_type, next>> {
-            if constexpr (detail::has_codec_v<msg_type>) {
-                auto decoded =
-                    codec<msg_type>::decode(payload.data(), payload.size());
-                if (!decoded) {
-                    error_info info = decoded.error_info();
-                    if (info.observed == 0) {
-                        info.observed = detail::context_u32(payload.size());
-                    }
-                    return info;
-                }
-                return received<msg_type, next>{
-                    std::move(decoded).value(), next::adopt(std::move(ch))};
-            } else {
-                return error_info{error::decode_failed, 0, 0};
-            }
-        };
+        auto build = detail::decode_builder<msg_type, next>();
         return detail::recv_awaitable<channel_type, decltype(build)>{
             st, std::move(token), build};
     }
@@ -311,61 +292,38 @@ public:
                               static_cast<std::size_t>(-1),
                       "parley: select label is not a branch of this "
                       "protocol choice");
-        auto st = make_state();
-        if (!alive_) {
-            st->finish(error_info{error::invalid_state, 0, 0});
-        } else {
-            st->frame.resize(8);
-            detail::store_le32(st->frame.data(), 4);
-            detail::store_le32(
-                st->frame.data() + 4,
-                static_cast<std::uint32_t>(
-                    detail::lbranch_index_v<Local, Label>));
+        auto st = detail::begin_op(std::move(channel_), alive_);
+        if (alive_) {
+            detail::encode_index_frame(
+                *st, static_cast<std::uint32_t>(
+                         detail::lbranch_index_v<Local, Label>));
             st->send_peers = detail::recipient_indices<
                 roles_list, detail::lselect_recipients_t<Local>>::get();
         }
         alive_ = false;
         using next = async_mp_endpoint<G, Role, T, MaxFrame,
                                        detail::lbranch_cont_t<Local, Label>>;
-        auto build = [](channel_type&& ch) -> result<next> {
-            return next::adopt(std::move(ch));
-        };
+        auto build = detail::adopt_builder<next>();
         return detail::send_awaitable<channel_type, decltype(build)>{
             st, std::move(token), build};
     }
 
     [[nodiscard]] auto co_offer(cancellation_token token = {}) && {
         detail::assert_loffer_head<Local>();
-        auto st = make_state();
+        auto st = detail::begin_op(std::move(channel_), alive_);
         st->max_frame = MaxFrame;
         using peer_role = std::conditional_t<
             detail::lhead_kind_v<Local> == detail::lhead_kind::offer,
             detail::lhead_role_t<Local>, detail::first_role_t<roles_list>>;
         st->peer = detail::role_index_v<peer_role, roles_list>;
-        if (!alive_) {
-            st->finish(error_info{error::invalid_state, 0, 0});
-        }
         alive_ = false;
         using variant = detail::async_mp_offer_variant_t<Local, G, Role, T,
                                                          MaxFrame>;
-        auto build = [](channel_type&& ch,
-                        std::vector<std::uint8_t>&& payload)
-            -> result<variant> {
-            if (payload.size() != 4) {
-                return error_info{error::protocol_violation, 4,
-                                  detail::context_u32(payload.size())};
-            }
-            const std::uint32_t index =
-                detail::load_le32(payload.data());
-            constexpr std::size_t count = detail::lbranch_count_v<Local>;
-            if (index >= count) {
-                return error_info{error::protocol_violation,
-                                  detail::context_u32(count), index};
-            }
-            return detail::async_make_mp_offered<detail::lhead_t<Local>, G,
-                                                 Role, T, MaxFrame>::make(
-                index, std::move(ch));
-        };
+        auto build = detail::offer_builder<
+            variant,
+            detail::async_make_mp_offered<detail::lhead_t<Local>, G, Role,
+                                          T, MaxFrame>,
+            detail::lbranch_count_v<Local>>();
         return detail::recv_awaitable<channel_type, decltype(build)>{
             st, std::move(token), build};
     }
@@ -400,31 +358,6 @@ private:
 
     template <class, class, class, std::size_t, class>
     friend class async_mp_endpoint;
-
-    std::shared_ptr<state_type> make_state() {
-        return std::make_shared<state_type>(std::move(channel_));
-    }
-
-    template <class Msg>
-    void encode_frame(std::shared_ptr<state_type>& st, Msg&& msg) {
-        using msg_type = detail::lhead_msg_t<Local>;
-        st->frame.resize(4);
-        if constexpr (std::is_same_v<std::decay_t<Msg>, msg_type>) {
-            detail::encode_into<msg_type>(msg, st->frame);
-        } else {
-            msg_type converted(std::forward<Msg>(msg));
-            detail::encode_into<msg_type>(converted, st->frame);
-        }
-        const std::size_t payload = st->frame.size() - 4;
-        if (payload > MaxFrame) {
-            st->finish(error_info{error::frame_too_large,
-                                  detail::context_u32(MaxFrame),
-                                  detail::context_u32(payload)});
-            return;
-        }
-        detail::store_le32(st->frame.data(),
-                           static_cast<std::uint32_t>(payload));
-    }
 
     channel_type channel_;
     bool alive_ = true;

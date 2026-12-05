@@ -14,6 +14,8 @@
 #include <vector>
 #include <parley/async_cancellation.hxx>
 #include <parley/async_task.hxx>
+#include <parley/codec.hxx>
+#include <parley/endpoint.hxx>
 #include <parley/framing.hxx>
 #include <parley/match_machinery.hxx>
 #include <parley/result.hxx>
@@ -636,6 +638,113 @@ private:
         return std::move(pend.done);
     }
 };
+
+
+// --- endpoint operation helpers ---------------------------
+//
+// The binary and multiparty async endpoints build their
+// operations from these shared pieces: operation state
+// creation, frame encoding, and the result builders the
+// awaitables run on success.
+
+// Creates the operation state over the endpoint's
+// channel. A consumed endpoint finishes the operation
+// with invalid_state before any transport use.
+template <class Channel>
+std::shared_ptr<async_op_state<Channel>> begin_op(Channel&& channel,
+                                                 bool alive) {
+    auto st = std::make_shared<async_op_state<Channel>>(
+        std::forward<Channel>(channel));
+    if (!alive) {
+        st->finish(error_info{error::invalid_state, 0, 0});
+    }
+    return st;
+}
+
+// Encodes msg as one frame into the operation state:
+// a 4-byte length header plus the codec payload.
+// Finishes the operation with frame_too_large when the
+// payload exceeds MaxFrame.
+template <class MsgType, std::size_t MaxFrame, class Channel, class Msg>
+void encode_frame_into(async_op_state<Channel>& st, Msg&& msg) {
+    st.frame.resize(4);
+    if constexpr (std::is_same_v<std::decay_t<Msg>, MsgType>) {
+        encode_into<MsgType>(msg, st.frame);
+    } else {
+        MsgType converted(std::forward<Msg>(msg));
+        encode_into<MsgType>(converted, st.frame);
+    }
+    const std::size_t payload = st.frame.size() - 4;
+    if (payload > MaxFrame) {
+        st.finish(error_info{error::frame_too_large,
+                             context_u32(MaxFrame),
+                             context_u32(payload)});
+        return;
+    }
+    store_le32(st.frame.data(), static_cast<std::uint32_t>(payload));
+}
+
+// Encodes a branch-index frame (select) into the
+// operation state.
+template <class Channel>
+void encode_index_frame(async_op_state<Channel>& st, std::uint32_t index) {
+    st.frame.resize(8);
+    store_le32(st.frame.data(), 4);
+    store_le32(st.frame.data() + 4, index);
+}
+
+// Result builder for send operations: the next
+// endpoint adopting the operation's channel.
+template <class NextEP>
+auto adopt_builder() {
+    return [](auto&& ch) -> result<NextEP> {
+        return NextEP::adopt(std::move(ch));
+    };
+}
+
+// Result builder for receive operations: decodes the
+// frame payload into received<Msg, NextEP>.
+template <class Msg, class NextEP>
+auto decode_builder() {
+    return [](auto&& ch, std::vector<std::uint8_t>&& payload)
+               -> result<received<Msg, NextEP>> {
+        if constexpr (has_codec_v<Msg>) {
+            auto decoded =
+                codec<Msg>::decode(payload.data(), payload.size());
+            if (!decoded) {
+                error_info info = decoded.error_info();
+                if (info.observed == 0) {
+                    info.observed = context_u32(payload.size());
+                }
+                return info;
+            }
+            return received<Msg, NextEP>{
+                std::move(decoded).value(), NextEP::adopt(std::move(ch))};
+        } else {
+            return error_info{error::decode_failed, 0, 0};
+        }
+    };
+}
+
+// Result builder for offer operations: validates the
+// branch-index frame and builds the offered
+// alternative through MakeOffered.
+template <class Variant, class MakeOffered, std::size_t Count>
+auto offer_builder() {
+    return [](auto&& ch, std::vector<std::uint8_t>&& payload)
+               -> result<Variant> {
+        if (payload.size() != 4) {
+            return error_info{error::protocol_violation, 4,
+                              context_u32(payload.size())};
+        }
+        const std::uint32_t index = load_le32(payload.data());
+        if (index >= Count) {
+            return error_info{error::protocol_violation,
+                              context_u32(Count), index};
+        }
+        return MakeOffered::make(index, std::move(ch));
+    };
+}
 
 }  // namespace detail
 
