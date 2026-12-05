@@ -52,6 +52,9 @@ enum class error {
     would_block,         // non-blocking transport has no byte available;
                          // the endpoint is not consumed and the
                          // operation may be retried
+    cancelled,           // async operation cancelled through its
+                         // cancellation token; the endpoint is
+                         // consumed, as for other failures
 };
 
 inline const char* to_string(error e) noexcept {
@@ -65,6 +68,7 @@ inline const char* to_string(error e) noexcept {
         case error::protocol_violation: return "protocol_violation";
         case error::invalid_state: return "invalid_state";
         case error::would_block: return "would_block";
+        case error::cancelled: return "cancelled";
     }
     return "unknown";
 }

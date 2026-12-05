@@ -176,6 +176,21 @@ TEST(Errors, GarbageBytesDoNotHangOrCrash) {
     EXPECT_EQ(r.error(), parley::error::frame_too_large);
 }
 
+TEST(Errors, CancelledErrorValue) {
+    // cancelled is appended after would_block; existing
+    // values are not renumbered.
+    EXPECT_EQ(static_cast<int>(parley::error::would_block), 8);
+    EXPECT_EQ(static_cast<int>(parley::error::cancelled), 9);
+    EXPECT_STREQ(parley::to_string(parley::error::cancelled),
+                 "cancelled");
+    parley::result<int> r{parley::error::cancelled};
+    EXPECT_FALSE(r);
+    EXPECT_EQ(r.error(), parley::error::cancelled);
+    EXPECT_EQ(r.error_info().code, parley::error::cancelled);
+    EXPECT_EQ(r.error_info().expected, 0u);
+    EXPECT_EQ(r.error_info().observed, 0u);
+}
+
 TEST(Errors, ErrorInfoFormatting) {
     EXPECT_STREQ(parley::to_string(parley::error::frame_too_large),
               "frame_too_large");
