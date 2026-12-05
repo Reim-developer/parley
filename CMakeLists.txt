@@ -53,7 +53,7 @@ if(PARLEY_BUILD_TESTS)
     # Async tests require C++20 coroutines.
     if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
         target_sources(parley_tests PRIVATE tests/test_async.cxx
-            tests/test_async_mp.cxx)
+            tests/test_async_mp.cxx tests/test_async_flow.cxx)
     endif()
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
@@ -209,6 +209,12 @@ if(PARLEY_BUILD_TESTS)
         parley_compile_fail_test(async_mp_send_wrong_role
             async_mp_send_wrong_role.cxx
             "parley: protocol expects send to a different role here")
+        parley_compile_fail_test(async_flow_send_at_recv_head
+            async_flow_send_at_recv_head.cxx
+            "parley: protocol expects recv here, not send")
+        parley_compile_fail_test(async_flow_select_unknown_label
+            async_flow_select_unknown_label.cxx
+            "parley: select label is not a branch")
     endif()
 endif()
 
