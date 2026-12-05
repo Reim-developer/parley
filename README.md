@@ -260,6 +260,20 @@ protocol misuse are `static_assert`-based on every
 standard and are verified by compile-fail tests that
 assert both rejection and diagnostic text.
 
+## Testing
+
+The test suite builds by default for top-level builds.
+Deterministic chaos tests over
+[simulnetx](https://github.com/Reim-developer/simulnetx)
+are available as an opt-in: configure with
+`-DPARLEY_BUILD_SIM_TESTS=ON` at C++20 to build
+`parley_sim_tests`, which runs async sessions over
+simulated TCP under seeded loss, reorder, jitter, node
+death, and cancellation. simulnetx 1.1.1 is located with
+`find_package` when installed and fetched at the pinned
+v1.1.1 tag otherwise. The library itself does not depend
+on simulnetx.
+
 ## Documentation
 
 - `docs/api.md` — API reference.

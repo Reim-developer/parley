@@ -8,6 +8,14 @@ Changed:
   OR Apache-2.0). Releases up to v0.4.0 remain
   available under their original terms.
 
+Tests:
+
+- Deterministic chaos tests over simulnetx (opt-in,
+  `PARLEY_BUILD_SIM_TESTS`): seeded loss/reorder/jitter,
+  node-death, and cancellation scenarios for the async
+  transport seam. Test infrastructure only; the library
+  API is unchanged.
+
 ## 0.4.0
 
 Async flow chains and error-handling abstraction. No
