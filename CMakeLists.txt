@@ -52,6 +52,7 @@ if(PARLEY_BUILD_TESTS)
         tests/test_mp.cxx
         tests/test_property.cxx
         tests/test_subtyping.cxx
+        tests/test_handshake.cxx
     )
     # Async tests require C++20 coroutines.
     if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
@@ -79,7 +80,7 @@ if(PARLEY_BUILD_TESTS)
         # check over many protocol pairs; serialize MSVC
         # codegen for it, as for the multiparty flow TU.
         set_source_files_properties(
-            tests/test_subtyping.cxx
+            tests/test_subtyping.cxx tests/test_handshake.cxx
             PROPERTIES COMPILE_OPTIONS "/cgthreads1")
     else()
         target_compile_options(parley_tests PRIVATE -Wall -Wextra -Werror)
@@ -252,6 +253,12 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(subtype_index_mismatch
         subtype_index_mismatch.cxx
         "parley: protocols are subtypes but not wire-compatible")
+    parley_compile_fail_test(predecessor_not_supertype
+        predecessor_not_supertype.cxx
+        "parley: protocol is not a subtype: an offer branch")
+    parley_compile_fail_test(handshake_as_not_subtype
+        handshake_as_not_subtype.cxx
+        "parley: protocol is not a subtype: a select branch label")
 
     # The async header must reject C++17 with its
     # requirement diagnostic, at any project standard.

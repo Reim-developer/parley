@@ -55,6 +55,11 @@ enum class error {
     cancelled,           // async operation cancelled through its
                          // cancellation token; the endpoint is
                          // consumed, as for other failures
+    protocol_mismatch,   // handshake: the peer's protocol
+                         // fingerprint matches neither the
+                         // local protocol nor its declared
+                         // predecessor; no session byte was
+                         // exchanged
 };
 
 inline const char* to_string(error e) noexcept {
@@ -69,6 +74,7 @@ inline const char* to_string(error e) noexcept {
         case error::invalid_state: return "invalid_state";
         case error::would_block: return "would_block";
         case error::cancelled: return "cancelled";
+        case error::protocol_mismatch: return "protocol_mismatch";
     }
     return "unknown";
 }
@@ -83,6 +89,10 @@ inline const char* to_string(error e) noexcept {
 //                        expected = branch count
 //                        (or payload size vs 4 for a malformed
 //                        branch frame)
+//   protocol_mismatch:   expected = low 32 bits of the
+//                        expected peer fingerprint,
+//                        observed = low 32 bits of the
+//                        received fingerprint
 struct error_info {
     error code = error::ok;
     std::uint32_t expected = 0;
