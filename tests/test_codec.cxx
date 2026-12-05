@@ -256,6 +256,95 @@ TEST(Result, VoidChaining) {
     EXPECT_EQ(bad.error(), parley::error::transport_error);
 }
 
+TEST(Result, OrElseRecovers) {
+    parley::result<int> bad = parley::error_info{
+        parley::error::frame_too_large, 8, 100};
+    auto recovered = std::move(bad).or_else([](parley::error_info info) {
+        EXPECT_EQ(info.code, parley::error::frame_too_large);
+        EXPECT_EQ(info.observed, 100u);
+        return parley::result<int>(7);
+    });
+    ASSERT_TRUE(recovered);
+    EXPECT_EQ(recovered.value(), 7);
+}
+
+TEST(Result, OrElseReplacesFailure) {
+    parley::result<int> bad = parley::error::peer_closed;
+    auto replaced = std::move(bad).or_else([](parley::error_info) {
+        return parley::result<int>(parley::error::transport_error);
+    });
+    ASSERT_FALSE(replaced);
+    EXPECT_EQ(replaced.error(), parley::error::transport_error);
+}
+
+TEST(Result, OrElseSkipsOnSuccess) {
+    bool called = false;
+    parley::result<int> ok = 5;
+    auto kept = std::move(ok).or_else([&](parley::error_info) {
+        called = true;
+        return parley::result<int>(9);
+    });
+    EXPECT_FALSE(called);
+    ASSERT_TRUE(kept);
+    EXPECT_EQ(kept.value(), 5);
+}
+
+TEST(Result, MapErrorTransformsInfo) {
+    parley::result<int> bad = parley::error_info{
+        parley::error::frame_too_large, 8, 100};
+    auto mapped = std::move(bad).map_error([](parley::error_info info) {
+        info.code = parley::error::protocol_violation;
+        return info;
+    });
+    ASSERT_FALSE(mapped);
+    EXPECT_EQ(mapped.error_info().code,
+              parley::error::protocol_violation);
+    EXPECT_EQ(mapped.error_info().expected, 8u);
+    EXPECT_EQ(mapped.error_info().observed, 100u);
+}
+
+TEST(Result, MapErrorSkipsOnSuccess) {
+    bool called = false;
+    parley::result<int> ok = 5;
+    auto kept = std::move(ok).map_error([&](parley::error_info info) {
+        called = true;
+        return info;
+    });
+    EXPECT_FALSE(called);
+    ASSERT_TRUE(kept);
+    EXPECT_EQ(kept.value(), 5);
+}
+
+TEST(Result, VoidOrElseAndMapError) {
+    auto recovered = parley::result<void>{parley::error::peer_closed}
+                         .or_else([](parley::error_info) {
+                             return parley::result<void>{};
+                         });
+    EXPECT_TRUE(recovered);
+
+    bool called = false;
+    auto kept = parley::result<void>{}.or_else([&](parley::error_info) {
+        called = true;
+        return parley::result<void>{};
+    });
+    EXPECT_FALSE(called);
+    EXPECT_TRUE(kept);
+
+    auto mapped = parley::result<void>{parley::error_info{
+                      parley::error::truncated_frame, 4, 2}}
+                      .map_error([](parley::error_info info) {
+                          info.code = parley::error::peer_closed;
+                          return info;
+                      });
+    ASSERT_FALSE(mapped);
+    EXPECT_EQ(mapped.error_info().code, parley::error::peer_closed);
+    EXPECT_EQ(mapped.error_info().observed, 2u);
+
+    auto ok_mapped = parley::result<void>{}.map_error(
+        [](parley::error_info info) { return info; });
+    EXPECT_TRUE(ok_mapped);
+}
+
 struct TwoStrings {
     std::string first;
     std::string second;

@@ -183,6 +183,25 @@ public:
         }
     }
 
+    // Error-path chaining: or_else applies f to the
+    // error_info; f returns a result<void>, which becomes
+    // the result (recovery or a replacement failure). On
+    // success f is not called. map_error transforms the
+    // error_info and keeps the failure.
+    template <class F>
+    auto or_else(F&& f) && {
+        using next_result =
+            std::decay_t<detail::call_result_t<F&, ::parley::error_info>>;
+        if (has_) return next_result{};
+        return f(error_info());
+    }
+
+    template <class F>
+    auto map_error(F&& f) && {
+        if (has_) return result<void>{};
+        return result<void>(f(error_info()));
+    }
+
 private:
     E err_;
     ::parley::error_info info_{};
@@ -321,6 +340,25 @@ public:
         } else {
             return result<U>(f(std::move(*this).value()));
         }
+    }
+
+    // Error-path chaining. or_else applies f to the
+    // error_info; f returns a result<T>, which becomes
+    // the result (recovery or a replacement failure).
+    // map_error transforms the error_info and keeps the
+    // failure. On success neither calls f.
+    template <class F>
+    auto or_else(F&& f) && {
+        using next_result =
+            std::decay_t<detail::call_result_t<F&, ::parley::error_info>>;
+        if (has_) return next_result(std::move(*this).value());
+        return f(error_info());
+    }
+
+    template <class F>
+    auto map_error(F&& f) && {
+        if (has_) return result<T>(std::move(*this).value());
+        return result<T>(f(error_info()));
     }
 
 private:
