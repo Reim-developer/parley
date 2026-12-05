@@ -110,3 +110,24 @@ jobs:
         run: |
           mkdir -p corpus
           ./build/fuzz_frame -max_total_time=60 corpus
+
+  sim-tests:
+    name: sim-tests (ubuntu, gcc, C++20)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Deterministic chaos tests over simulnetx. The
+      # seeded event sequences are identical across
+      # compilers, so one job covers the scenarios;
+      # simulnetx is fetched at the pinned v1.1.1 tag.
+      - name: Configure
+        run: |
+          export CXX=g++
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DPARLEY_BUILD_SIM_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --target parley_sim_tests
+
+      - name: Test
+        run: ctest --test-dir build -R AsyncSim --output-on-failure
