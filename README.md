@@ -20,7 +20,7 @@ FetchContent:
 include(FetchContent)
 FetchContent_Declare(parley
     GIT_REPOSITORY https://github.com/Reim-developer/parley
-    GIT_TAG v0.3.0)
+    GIT_TAG v0.3.1)
 FetchContent_MakeAvailable(parley)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```

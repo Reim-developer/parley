@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1
+
+Changed:
+
+- Internal header organization: `parley/async.hxx` is
+  now an umbrella over `async_task.hxx`,
+  `async_cancellation.hxx`, `async_core.hxx`,
+  `async_endpoint.hxx`, `async_loop.hxx`, and
+  `async_mp_endpoint.hxx`, each usable on its own. The
+  offer and match machinery shared by the synchronous,
+  multiparty, and async endpoints is unified in
+  `parley/match_machinery.hxx`; `task<T>`/`task<void>`
+  share one implementation, and the in-memory async
+  transports share one mailbox type. No API, diagnostic,
+  or behavior change.
+
 ## 0.3.0
 
 Coroutine async layer (C++20). No breaking changes; the
