@@ -1,0 +1,4 @@
+option('tests', type: 'boolean', value: false,
+  description: 'Build the test suite (requires GoogleTest)')
+option('examples', type: 'boolean', value: false,
+  description: 'Build the example programs')
