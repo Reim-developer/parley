@@ -268,4 +268,5 @@ assert both rejection and diagnostic text.
 ## License
 
 Dual-licensed under MIT and Apache-2.0. See
-`LICENSE-MIT` and `LICENSE-APACHE`.
+`LICENSE-MIT` and `LICENSE-APACHE`. Attribution notices are in the
+`NOTICE` file.
