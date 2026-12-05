@@ -101,7 +101,11 @@ using co_mp_flow_offer_variant = async_mp_offer_variant_t<
 
 // A minimal coroutine type for chain drivers: one
 // frame, symmetric transfer to the awaiting coroutine,
-// no shared state.
+// no shared state. Chains store chain_task directly
+// (a null handle marks the not-started state) rather
+// than in std::optional, whose instantiation over
+// this type trips an MSVC internal compiler error
+// (observed with MSVC 14.52).
 template <class T>
 struct chain_task {
     struct promise_type {
@@ -332,22 +336,34 @@ struct flow_step_awaitable {
 
     using ep_type = std::variant_alternative_t<I, State>;
     using op_type = typename Step::template op<ep_type>;
-    std::optional<op_type> op_{};
+
+    // Manual storage: std::optional over these operation
+    // types trips an MSVC internal compiler error
+    // (observed with MSVC 14.52).
+    alignas(op_type) unsigned char op_buf_[sizeof(op_type)]{};
+    bool op_engaged_ = false;
+
+    op_type* op_ptr() { return reinterpret_cast<op_type*>(op_buf_); }
+
+    ~flow_step_awaitable() {
+        if (op_engaged_) op_ptr()->~op_type();
+    }
 
     bool await_ready() {
         if (err) return true;
-        op_.emplace(step.make_op(std::move(std::get<I>(state)),
-                                 std::move(token)));
-        return op_->await_ready();
+        new (op_buf_) op_type(step.make_op(std::move(std::get<I>(state)),
+                                           std::move(token)));
+        op_engaged_ = true;
+        return op_ptr()->await_ready();
     }
 
     bool await_suspend(std::coroutine_handle<> h) {
-        return op_->await_suspend(h);
+        return op_ptr()->await_suspend(h);
     }
 
     void await_resume() {
         if (err) return;
-        auto r = op_->await_resume();
+        auto r = op_ptr()->await_resume();
         if (!r) {
             err = r.error_info();
             return;
@@ -409,23 +425,29 @@ struct flow_recv_then_awaitable {
 
     using ep_type = std::variant_alternative_t<I, State>;
     using next_ep = typename Step::template next_ep<ep_type>;
-    std::optional<task<result<next_ep>>> sub_{};
+    // Stored directly, not in std::optional: see the
+    // chain_task note above.
+    task<result<next_ep>> sub_{};
+    bool started_ = false;
 
     bool await_ready() {
         if (err) return true;
-        sub_.emplace(flow_recv_then_run<ep_type>(
-            std::move(std::get<I>(state)), std::move(step.fn),
-            std::move(token)));
-        return sub_->await_ready();
+        if (!started_) {
+            started_ = true;
+            sub_ = flow_recv_then_run<ep_type>(
+                std::move(std::get<I>(state)), std::move(step.fn),
+                std::move(token));
+        }
+        return sub_.await_ready();
     }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> h) {
-        return sub_->await_suspend(h);
+        return sub_.await_suspend(h);
     }
 
     void await_resume() {
         if (err) return;
-        auto r = sub_->await_resume();
+        auto r = sub_.await_resume();
         if (!r) {
             err = r.error_info();
             return;
@@ -443,23 +465,27 @@ struct mp_flow_recv_then_awaitable {
 
     using ep_type = std::variant_alternative_t<I, State>;
     using next_ep = typename Step::template next_ep<ep_type>;
-    std::optional<task<result<next_ep>>> sub_{};
+    task<result<next_ep>> sub_{};
+    bool started_ = false;
 
     bool await_ready() {
         if (err) return true;
-        sub_.emplace(mp_flow_recv_then_run<ep_type, typename Step::from>(
-            std::move(std::get<I>(state)), std::move(step.fn),
-            std::move(token)));
-        return sub_->await_ready();
+        if (!started_) {
+            started_ = true;
+            sub_ = mp_flow_recv_then_run<ep_type, typename Step::from>(
+                std::move(std::get<I>(state)), std::move(step.fn),
+                std::move(token));
+        }
+        return sub_.await_ready();
     }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> h) {
-        return sub_->await_suspend(h);
+        return sub_.await_suspend(h);
     }
 
     void await_resume() {
         if (err) return;
-        auto r = sub_->await_resume();
+        auto r = sub_.await_resume();
         if (!r) {
             err = r.error_info();
             return;
@@ -729,32 +755,32 @@ public:
 
     bool await_ready() {
         ensure_driver();
-        return driver_->await_ready();
+        return driver_.await_ready();
     }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> h) {
         ensure_driver();
-        return driver_->await_suspend(h);
+        return driver_.await_suspend(h);
     }
 
     result<EP> await_resume() {
         ensure_driver();
-        return driver_->await_resume();
+        return driver_.await_resume();
     }
 
 private:
     void ensure_driver() {
-        if (!driver_) {
-            driver_.emplace(detail::chain_drive(
+        if (!driver_.handle) {
+            driver_ = detail::chain_drive(
                 std::move(ep_), std::move(steps_),
-                detail::flow_terminal_none{}, token_));
+                detail::flow_terminal_none{}, token_);
         }
     }
 
     OrigEP ep_;
     Steps steps_;
     cancellation_token token_;
-    std::optional<detail::chain_task<result<EP>>> driver_;
+    detail::chain_task<result<EP>> driver_;
 };
 
 // Starts an async flow chain on ep. The cancellation
@@ -898,32 +924,32 @@ public:
 
     bool await_ready() {
         ensure_driver();
-        return driver_->await_ready();
+        return driver_.await_ready();
     }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> h) {
         ensure_driver();
-        return driver_->await_suspend(h);
+        return driver_.await_suspend(h);
     }
 
     result<EP> await_resume() {
         ensure_driver();
-        return driver_->await_resume();
+        return driver_.await_resume();
     }
 
 private:
     void ensure_driver() {
-        if (!driver_) {
-            driver_.emplace(detail::chain_drive(
+        if (!driver_.handle) {
+            driver_ = detail::chain_drive(
                 std::move(ep_), std::move(steps_),
-                detail::flow_terminal_none{}, token_));
+                detail::flow_terminal_none{}, token_);
         }
     }
 
     OrigEP ep_;
     Steps steps_;
     cancellation_token token_;
-    std::optional<detail::chain_task<result<EP>>> driver_;
+    detail::chain_task<result<EP>> driver_;
 };
 
 // Starts an async multiparty flow chain on ep. The
