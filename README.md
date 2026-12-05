@@ -9,31 +9,92 @@ compile-time errors.
 - C++17 or later. C++20 concepts are used where available
   as an enhancement layer; no feature requires them. The
   async (coroutine) layer requires C++20.
-- CMake 3.16 or later for the CMake package. The headers
-  under `include/parley/` may also be used directly.
+- One of the supported build systems below, or direct use
+  of the headers under `include/parley/`.
 
-## Installation
+## Consuming
 
-FetchContent:
+### CMake: installed package
+
+CMake 3.16 or later:
+
+```cmake
+find_package(parley 0.5 REQUIRED)
+target_link_libraries(your_target PRIVATE parley::parley)
+```
+
+The package config uses SameMinorVersion compatibility:
+`find_package(parley 0.5)` accepts 0.5.x and rejects 0.6.
+The `parley::parley` target propagates the C++17
+requirement to consumers.
+
+### CMake: FetchContent
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(parley
     GIT_REPOSITORY https://github.com/Reim-developer/parley
-    GIT_TAG v0.3.1)
+    GIT_TAG v0.5.0)
 FetchContent_MakeAvailable(parley)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
 
-Installed package:
+As a subproject, parley builds only the library target:
+tests, examples, and install rules default to off.
 
-```cmake
-find_package(parley 0.3 REQUIRED)
-target_link_libraries(your_target PRIVATE parley::parley)
+### Bazel
+
+Bzlmod (Bazel 7 or later), via a git override until
+parley is published to a registry:
+
+```python
+bazel_dep(name = "parley", version = "0.5.0")
+git_override(
+    module_name = "parley",
+    remote = "https://github.com/Reim-developer/parley",
+    tag = "v0.5.0",
+)
 ```
 
-The package config uses SameMinorVersion compatibility:
-`find_package(parley 0.3)` accepts 0.3.x and rejects 0.4.
+```python
+cc_library(
+    name = "your_target",
+    deps = ["@parley//:parley"],
+)
+```
+
+The toolchain must provide C++17 or later (C++20 for the
+async layer), for example via `--cxxopt=-std=c++17`.
+
+### Meson
+
+As a subproject (wrap or `subprojects/parley`):
+
+```meson
+parley_dep = dependency('parley')
+```
+
+Installed builds also provide a pkg-config file
+(`pkg-config --cflags parley`). Tests and examples are
+opt-in: `-Dtests=true`, `-Dexamples=true`.
+
+### XMake
+
+From a checkout, vendored or as a submodule:
+
+```lua
+includes("parley")
+target("your_target")
+    add_deps("parley")
+```
+
+Building parley's own targets from a checkout:
+`xmake f --tests=y --examples=y`, then `xmake build`
+and `xmake test`.
+
+The compile-fail test harness and the simulnetx chaos
+tests are CMake-only; the other build systems run the
+unit and async test suites.
 
 ## Quick start
 

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Build system:
+
+- CMakeLists.txt split into internal modules under
+  `cmake/` (options, warnings, sanitizers, tests,
+  examples, fuzz, install). Behavior is unchanged:
+  target lists, test lists, compile commands, and the
+  installed file set are identical.
+- Headers install through a `FILE_SET HEADERS` file
+  set on CMake 3.23 and later; earlier versions keep
+  the previous install path. The CMake minimum
+  remains 3.16.
+- Bazel (Bzlmod), Meson, and XMake builds added. Each
+  provides the header-only library target and runs
+  the unit and async test suites; the compile-fail
+  harness and the simulnetx chaos tests remain
+  CMake-only.
+- Fixed an MSVC C4702 unreachable-code error in the
+  handshake acceptance check, and C++17-illegal
+  structured-binding captures in the handshake tests
+  and the protocol_evolution example.
+
 ## 0.5.0
 
 Protocol subtyping and version handshake. No breaking
