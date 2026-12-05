@@ -44,6 +44,9 @@ namespace parley {
 // await_resume / sync_wait. A task is awaited at most
 // once and started at most once.
 
+template <class T>
+class task;
+
 namespace detail {
 
 struct task_sync_state {
@@ -55,7 +58,6 @@ struct task_sync_state {
     std::atomic<bool> finished{false};
 };
 
-template <class T>
 struct task_promise_base {
     std::coroutine_handle<> continuation{};
     std::exception_ptr exception;
@@ -93,26 +95,56 @@ struct task_final_awaiter {
     void await_resume() noexcept {}
 };
 
+// Result storage for task<T>: the value for T, nothing
+// for void.
+template <class T>
+struct task_storage {
+    std::optional<T> value;
+
+    template <class U>
+    void set(U&& v) {
+        value.emplace(std::forward<U>(v));
+    }
+
+    T take() { return std::move(*value); }
+};
+
+template <>
+struct task_storage<void> {
+    void take() {}
+};
+
+template <class T>
+struct task_promise : task_promise_base {
+    task_storage<T> storage;
+
+    task<T> get_return_object();
+
+    task_final_awaiter final_suspend() noexcept { return {}; }
+
+    template <class U>
+    void return_value(U&& v) {
+        storage.set(std::forward<U>(v));
+    }
+};
+
+template <>
+struct task_promise<void> : task_promise_base {
+    task_storage<void> storage;
+
+    task<void> get_return_object();
+
+    task_final_awaiter final_suspend() noexcept { return {}; }
+
+    void return_void() noexcept {}
+};
+
 }  // namespace detail
 
 template <class T>
 class task {
 public:
-    struct promise_type : detail::task_promise_base<T> {
-        std::optional<T> value;
-
-        task get_return_object() {
-            return task{
-                std::coroutine_handle<promise_type>::from_promise(*this)};
-        }
-
-        detail::task_final_awaiter final_suspend() noexcept { return {}; }
-
-        template <class U>
-        void return_value(U&& v) {
-            value.emplace(std::forward<U>(v));
-        }
-    };
+    using promise_type = detail::task_promise<T>;
 
     task() = default;
 
@@ -164,7 +196,7 @@ public:
         if (h_.promise().exception) {
             std::rethrow_exception(h_.promise().exception);
         }
-        return std::move(*h_.promise().value);
+        return h_.promise().storage.take();
     }
 
 private:
@@ -175,77 +207,20 @@ private:
     std::shared_ptr<detail::task_sync_state> sync_;
 };
 
-template <>
-class task<void> {
-public:
-    struct promise_type : detail::task_promise_base<void> {
-        task get_return_object() {
-            return task{
-                std::coroutine_handle<promise_type>::from_promise(*this)};
-        }
+namespace detail {
 
-        detail::task_final_awaiter final_suspend() noexcept { return {}; }
+template <class T>
+task<T> task_promise<T>::get_return_object() {
+    return task<T>{
+        std::coroutine_handle<task_promise<T>>::from_promise(*this)};
+}
 
-        void return_void() noexcept {}
-    };
+inline task<void> task_promise<void>::get_return_object() {
+    return task<void>{
+        std::coroutine_handle<task_promise<void>>::from_promise(*this)};
+}
 
-    task() = default;
-
-    explicit task(std::coroutine_handle<promise_type> h)
-        : h_(h), sync_(std::make_shared<detail::task_sync_state>()) {
-        h_.promise().sync = sync_;
-    }
-
-    task(task&& other) noexcept
-        : h_(std::exchange(other.h_, {})),
-          sync_(std::move(other.sync_)) {}
-
-    task& operator=(task&& other) noexcept {
-        if (this != &other) {
-            if (h_) h_.destroy();
-            h_ = std::exchange(other.h_, {});
-            sync_ = std::move(other.sync_);
-        }
-        return *this;
-    }
-
-    task(const task&) = delete;
-    task& operator=(const task&) = delete;
-
-    ~task() {
-        if (h_) h_.destroy();
-    }
-
-    // Safe to call from any thread.
-    bool done() const noexcept {
-        return !h_ ||
-               sync_->finished.load(std::memory_order_acquire);
-    }
-
-    void start() {
-        if (h_ && !done()) h_.resume();
-    }
-
-    bool await_ready() const noexcept { return done(); }
-
-    std::coroutine_handle<> await_suspend(
-        std::coroutine_handle<> continuation) noexcept {
-        h_.promise().continuation = continuation;
-        return h_;
-    }
-
-    void await_resume() {
-        if (h_.promise().exception) {
-            std::rethrow_exception(h_.promise().exception);
-        }
-    }
-
-private:
-    friend void sync_wait(task<void>&&);
-
-    std::coroutine_handle<promise_type> h_{};
-    std::shared_ptr<detail::task_sync_state> sync_;
-};
+}  // namespace detail
 
 // Starts the task and blocks the calling thread until it
 // completes, returning its value (or rethrowing its
@@ -261,14 +236,6 @@ T sync_wait(task<T>&& t) {
         sync->cv.wait(lock, [&] { return sync->done; });
     }
     return t.await_resume();
-}
-
-inline void sync_wait(task<void>&& t) {
-    auto sync = t.sync_;
-    t.start();
-    std::unique_lock<std::mutex> lock(sync->mutex);
-    sync->cv.wait(lock, [&] { return sync->done; });
-    t.await_resume();
 }
 
 namespace detail {
