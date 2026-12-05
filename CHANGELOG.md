@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.4.0
+
+Async flow chains and error-handling abstraction. No
+breaking changes; framing, diagnostics, and error
+context are unchanged.
+
+Added:
+
+- `parley::co_flow(ep[, token])` and
+  `parley::co_mp_flow(ep[, token])`: async operations
+  written as one chain expression. `send`/`select`
+  (multiparty: `send_to`/`select`) steps continue the
+  chain; `recv`/`offer`/`match` (multiparty:
+  `recv_from`/`offer`/`match`) are terminal;
+  `recv_then` continues from a received message.
+  Awaiting a chain yields the last step's result. The
+  first failure short-circuits the chain without
+  touching the transport, one cancellation token
+  applies to every step, and protocol misuse keeps the
+  raw operations' compile-time diagnostics. Each step
+  is a coroutine frame awaiting the previous step.
+- `result::or_else(f)` and `result::map_error(f)` for
+  `result<T>` and `result<void>`: error-path chaining
+  and error-context transformation, complementing
+  `and_then`/`transform`.
+- `examples/async_asio_ping_pong.cxx`: a ping-pong
+  protocol over loopback TCP with standalone Asio. The
+  transport wraps `asio::ip::tcp::socket`
+  (`async_write`/`async_read_some`/`cancel`), and
+  `io_context` drives the endpoint coroutines. Builds
+  only with `-DPARLEY_BUILD_ASIO_EXAMPLE=ON` (fetches
+  Asio 1.32.0); CI builds it in the gcc and MSVC C++20
+  jobs.
+
+Changed:
+
+- Frame validation for hostile input (length limit,
+  truncated/closed mapping, byte-count contract,
+  branch-index frames, decode context) is defined once
+  in `parley/framing.hxx` and shared by the
+  synchronous frame reader, the endpoint cores, and
+  the async operation state machine. Error codes and
+  `error_info` fields are unchanged.
+- Examples write sequential operations as flow chains
+  and use `and_then`/`transform` at result boundaries
+  instead of manual `error_info` propagation.
+- Documentation corrected: `asio::awaitable` restricts
+  `co_await` to Asio async operations, so Asio
+  integration is at the transport seam, not by
+  `co_await` of parley operations inside
+  `asio::awaitable`.
+
 ## 0.3.1
 
 Changed:
