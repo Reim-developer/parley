@@ -187,8 +187,9 @@ constexpr bool accepts_hello(const hello& peer) {
         constexpr std::uint64_t want_pred =
             protocol_fingerprint_v<dual_t<Pred>>;
         return peer.fingerprint == want_pred || peer.compat == want_pred;
+    } else {
+        return false;
     }
-    return false;
 }
 
 template <class Q>
