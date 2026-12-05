@@ -1,0 +1,80 @@
+# Bazel build for parley (Bzlmod; Bazel 7 or later).
+#
+# The library target is header-only. Consumers compile
+# the headers under their own toolchain; the toolchain
+# must provide C++17 or later (C++20 for the async
+# layer), for example via --cxxopt=-std=c++17.
+#
+# Test coverage matches the CMake suite except for the
+# compile-fail harness and the simulnetx chaos tests,
+# which remain CMake-only.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+_STD17 = select({
+    "@platforms//os:windows": ["/std:c++17"],
+    "//conditions:default": ["-std=c++17"],
+})
+
+_STD20 = select({
+    "@platforms//os:windows": ["/std:c++20"],
+    "//conditions:default": ["-std=c++20"],
+})
+
+cc_library(
+    name = "parley",
+    hdrs = glob(["include/**/*.hxx"]),
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "parley_tests",
+    srcs = [
+        "tests/test_alloc.cxx",
+        "tests/test_codec.cxx",
+        "tests/test_endpoint.cxx",
+        "tests/test_errors.cxx",
+        "tests/test_flow.cxx",
+        "tests/test_global.cxx",
+        "tests/test_handshake.cxx",
+        "tests/test_local.cxx",
+        "tests/test_loop.cxx",
+        "tests/test_mp.cxx",
+        "tests/test_projection.cxx",
+        "tests/test_property.cxx",
+        "tests/test_protocol.cxx",
+        "tests/test_subtyping.cxx",
+    ] + glob(["tests/regressions/*.cxx"]) + [
+        "tests/property_driver.hxx",
+    ],
+    copts = _STD17,
+    deps = [
+        ":parley",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# Async tests require C++20 coroutines.
+cc_test(
+    name = "parley_async_tests",
+    srcs = [
+        "tests/test_async.cxx",
+        "tests/test_async_flow.cxx",
+        "tests/test_async_handshake.cxx",
+        "tests/test_async_mp.cxx",
+        "tests/test_async_mp_flow.cxx",
+    ],
+    copts = _STD20,
+    deps = [
+        ":parley",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_binary(
+    name = "ping_pong",
+    srcs = ["examples/ping_pong.cxx"],
+    copts = _STD17,
+    deps = [":parley"],
+)
