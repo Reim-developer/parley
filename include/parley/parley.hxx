@@ -25,3 +25,8 @@
 #include <parley/mp_transport.hxx>
 #include <parley/projection.hxx>
 #include <parley/version.hxx>
+#if (defined(__cpp_coroutines) && __cpp_coroutines >= 201902L) || \
+    __cplusplus >= 202002L || \
+    (defined(_MSVC_LANG) && _MSVC_LANG >= 202002L)
+#include <parley/async.hxx>
+#endif

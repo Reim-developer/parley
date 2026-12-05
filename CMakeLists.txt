@@ -179,6 +179,37 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(flow_select_unknown_label
         flow_select_unknown_label.cxx
         "parley: select label is not a branch of this protocol choice")
+
+    # The async header must reject C++17 with its
+    # requirement diagnostic, at any project standard.
+    add_test(NAME async_cxx17_guard
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_fail/async_requires_cxx20.cxx
+            "-DEXPECT=parley: the async API requires C++20 coroutines"
+            -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+            -DCXX_STANDARD=17
+            "-DGENERATOR=${CMAKE_GENERATOR}"
+            "-DGENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+            -DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_fail/run_compile_fail.cmake)
+
+    # Async compile-fail cases compile at the project
+    # standard; under C++17 the header guard would fire
+    # instead of the protocol diagnostic.
+    if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
+        parley_compile_fail_test(async_send_at_recv_head
+            async_send_at_recv_head.cxx
+            "parley: protocol expects recv here, not send")
+        parley_compile_fail_test(async_send_wrong_message_type
+            async_send_wrong_message_type.cxx
+            "parley: wrong message type for send")
+        parley_compile_fail_test(async_select_unknown_label
+            async_select_unknown_label.cxx
+            "parley: select label is not a branch")
+        parley_compile_fail_test(async_mp_send_wrong_role
+            async_mp_send_wrong_role.cxx
+            "parley: protocol expects send to a different role here")
+    endif()
 endif()
 
 if(PARLEY_FUZZING)
