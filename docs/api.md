@@ -249,6 +249,7 @@ endpoint operations are `[[nodiscard]]`.
 | `protocol_violation` | branch label outside the protocol |
 | `invalid_state` | operation on a consumed endpoint |
 | `would_block` | transport has no bytes yet; retry the receive |
+| `cancelled` | async operation cancelled through its token |
 
 `to_string(error)` returns the enumerator name.
 
@@ -519,6 +520,193 @@ auto client = std::move(std::get<0>(session));
 auto sent = parley::mp_flow(std::move(client))
                 .send_to(Server{}, Auth{"reim"})
                 .done();
+```
+
+## Async endpoints (C++20)
+
+The async layer mirrors the synchronous endpoints with
+operations as awaitables. It requires C++20 coroutines;
+the rest of parley remains C++17. Including
+`<parley/async.hxx>` under an older standard fails with:
+
+```
+error: static assertion failed: parley: the async API requires C++20 coroutines
+```
+
+`<parley/parley.hxx>` includes the async header when
+coroutines are available.
+
+### Async transport contract
+
+parley supplies no runtime and no executor. An async
+transport is any type with:
+
+```cpp
+void async_send(const std::uint8_t* data, std::size_t size, F&& done);
+void async_recv(std::uint8_t* data, std::size_t size, F&& done);
+```
+
+| Operation | Contract |
+|---|---|
+| `async_send` | writes all `size` bytes, then calls `done(true)`; on failure calls `done(false)`. An adapter over a partial-write API loops internally. |
+| `async_recv` | reads up to `size` bytes, then calls `done(outcome)` with a `recv_outcome`: `bytes` (1..size bytes read), `closed`, or `error`. Partial reads are expected; parley loops until the frame completes. |
+| `abort()` (optional) | abandons the pending operation; its completion still runs exactly once, with `closed` or an error. parley calls it when an operation is cancelled. |
+
+Every completion runs exactly once, on any thread,
+possibly synchronously inside `async_send`/`async_recv`.
+Buffers parley passes stay valid until the completion
+runs. `would_block` is not part of the async contract: a
+completion reporting it fails the operation with
+`error::transport_error`. The shape is checked at compile
+time with a diagnostic naming the required signatures.
+
+A multiparty async transport addresses roles by index in
+the roles list:
+
+```cpp
+void async_send_to(std::size_t role, const std::uint8_t* data, std::size_t size, F&& done);
+void async_recv_from(std::size_t role, std::uint8_t* data, std::size_t size, F&& done);
+```
+
+with the same completion contract and optional `abort()`.
+
+Framing is identical to the synchronous endpoints
+(4-byte little-endian length prefix, branch-index
+frames, `MaxFrame` applied on send and receive, the same
+`error_info` fields). An async endpoint and a
+synchronous endpoint over compatible byte streams
+interoperate.
+
+### Operations
+
+`async_endpoint<P, T, MaxFrame = default_max_frame>` is
+move-only and consumed per operation, with the same
+compile-time diagnostics as `endpoint`. Every operation
+accepts an optional trailing `cancellation_token`.
+
+| Operation | Awaited result |
+|---|---|
+| `co_send(msg, token?) &&` | `result<async_endpoint<Next, T, MaxFrame>>` |
+| `co_recv(token?) &&` | `result<received<Msg, async_endpoint<Next, T, MaxFrame>>>` |
+| `co_select(Label{}, token?) &&` / `co_select<Label>(token?)` | `result<async_endpoint<BranchCont, T, MaxFrame>>` |
+| `co_offer(token?) &&` | `result<std::variant<offered<Label, async_endpoint<Cont, T, MaxFrame>>...>>` |
+| `co_match(visitor, token?) &&` | `task<result<Value>>` |
+
+```cpp
+auto sent = co_await std::move(ep).co_send(Ask{42});
+if (!sent) { /* sent.error() */ }
+auto got = co_await std::move(sent).value().co_recv();
+```
+
+A failed operation consumes the endpoint, as in the
+synchronous API. Using a consumed endpoint yields
+`error::invalid_state`. `co_send` accepts arguments
+constructible to the message type, as `send` does.
+
+`co_match` mirrors `match`: handlers receive the branch
+endpoint and may return `task<U>` or a plain `U`, where
+`U` follows the synchronous rules — a uniform type,
+`result<U>` flattening, or loop-outcome unification over
+`again`/`done`/error returns. Coverage and agreement are
+checked at compile time with the same diagnostics.
+
+`co_loop(ep, body)` drives a recursive async endpoint:
+`body(endpoint)` returns
+`task<result<loop_outcome<EP, R>>>`, and `co_loop`
+returns `task<result<R>>`. `co_body<R>(lambda)` wraps a
+coroutine lambda returning a loop-shaped `task<U>` and
+converts its result, as `body<R>` does synchronously.
+
+### Cancellation
+
+`cancellation_source` cancels its `cancellation_token`s.
+Tokens are passed per operation; a default-constructed
+token never cancels. `cancel()` is thread-safe and may
+run on any thread.
+
+Cancelling an operation fails it with `error::cancelled`
+(`error_info{cancelled, 0, 0}`) and consumes the
+endpoint. An operation started with an already-cancelled
+token fails immediately without touching the transport.
+When the transport provides `abort()`, cancellation
+calls it so the pending completion runs and operation
+state is released; a completion arriving after
+cancellation is ignored.
+
+### Lifetime
+
+An operation's buffers and transport are held by shared
+operation state until the transport's completion runs.
+A completion never touches freed memory and never
+resumes a destroyed coroutine frame.
+
+Destroying a task whose operation is still pending is
+permitted only when no completion can run concurrently
+with the destruction: cancel the operation first and
+destroy the task after the completion has run, or keep
+the task alive until the operation completes.
+
+### task and sync_wait
+
+`parley::task<T>` is a minimal lazy coroutine type: it
+starts on `start()` or on first `co_await`, completion
+transfers symmetrically to the awaiting coroutine, and
+an exception escaping the body is rethrown by
+`await_resume`. `sync_wait(task<T>&&)` starts the task
+and blocks the calling thread until it completes;
+completions must be driven inline by the task's own
+operations or by other threads — `sync_wait` pumps
+nothing.
+
+parley awaitables are plain standard awaitables and
+work inside any runtime's coroutine type (for example
+`asio::awaitable`) without `parley::task`.
+
+### In-memory async transports
+
+`async_memory_transport` is a thread-safe in-memory pair
+with inline completions: `async_send` delivers to the
+peer's inbox and completes a pending peer receive
+synchronously; `async_recv` completes synchronously when
+bytes are available and stays pending otherwise.
+`close()` completes the peer's pending receive with
+`closed` once its inbox is drained; `abort()` completes
+this end's pending receive with `closed`.
+`make_async_memory_pair()` creates the two ends;
+`async_memory_pair<P>()` returns the dual endpoint
+first, then the endpoint for `P`:
+
+```cpp
+auto [server, client] = parley::async_memory_pair<proto>();
+```
+
+### Multiparty async endpoints
+
+`async_mp_endpoint<G, Role, T = async_mp_channel,
+MaxFrame>` runs Role's projection with awaitable
+operations, mirroring `mp_endpoint`:
+
+| Operation | Awaited result |
+|---|---|
+| `co_send_to(To{}, msg, token?) &&` / `co_send_to<To>(msg, token?)` | `result<async_mp_endpoint<...>>` |
+| `co_recv_from(From{}, token?) &&` / `co_recv_from<From>(token?)` | `result<received<Msg, async_mp_endpoint<...>>>` |
+| `co_select(Label{}, token?) &&` / `co_select<Label>(token?)` | sends the branch-index frame to every recipient role, in roles-list order |
+| `co_offer(token?) &&` | `result<std::variant<mp_offered<Label, async_mp_endpoint<...>>...>>` |
+| `co_match(visitor, token?) &&` | `task<result<Value>>`, as the binary `co_match` |
+
+Wrong role, wrong message type, unknown label, and
+unhandled branches are compile-time errors with the
+same diagnostics as the synchronous multiparty endpoint.
+
+`async_mp_memory_hub` provides role-addressed channels
+with inline completions; `make_async_mp_session<G>()`
+returns a tuple of endpoints over a hub, one per role
+in roles-list order:
+
+```cpp
+auto [client, server, logger] =
+    parley::make_async_mp_session<auth_log>();
+auto sent = co_await std::move(client).co_send_to(Server{}, Auth{7});
 ```
 
 ## C++20 layer
