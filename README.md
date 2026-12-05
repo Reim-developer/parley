@@ -81,7 +81,7 @@ error: static assertion failed: parley: protocol expects recv here, not send
 
 Complete programs are in `examples/`: `ping_pong`,
 `auth_query`, `file_transfer`, `order_protocol`,
-`flow_tour`, the multiparty examples `mp_auth_log`,
+`flow_tour`, `protocol_evolution`, the multiparty examples `mp_auth_log`,
 `mp_trade`, `mp_two_phase`, and the C++20 async examples
 `async_ping_pong`, `async_file_transfer`, and
 `async_asio_ping_pong` (Asio TCP adapter; builds with
@@ -135,6 +135,20 @@ length prefix; the maximum frame size is the endpoint's
 `MaxFrame` parameter (default 16 MiB), enforced on both
 sides. `memory_transport` and `make_pair<P>()` provide
 connected in-memory endpoints.
+
+**Subtyping and handshake.** `is_subtype_v<P, Q>` holds
+when `P` can be used where `Q` is expected: internal
+choice narrows, external choice widens, payloads vary
+by the wire relation `payload_subtype`, and recursion
+is checked coinductively. `endpoint::coerce<Q>()`
+rewraps an endpoint under a wire-compatible subtype
+with no I/O and no allocation. `handshake<P>(transport)`
+exchanges a 22-byte hello (protocol fingerprint plus a
+compat fingerprint naming the declared predecessor)
+before any session byte, so a newer peer interoperates
+with an older one and a mismatched peer fails with
+`error::protocol_mismatch`. `co_handshake` is the async
+form.
 
 **Multiparty.** `global<roles<R...>, Body>` describes a
 conversation among named roles with `gmsg`, `gchoice`,
@@ -202,6 +216,15 @@ does not compile.
 | `endpoint::select(label)` | operation | Chooses a `select` branch |
 | `endpoint::offer()` | operation | Returns a variant of branch endpoints |
 | `endpoint::match(visitor)` | operation | `offer` with exhaustive handler checking |
+| `endpoint::coerce<Q>()` | operation | Rewrap as `Q` under wire-compatible subtyping |
+| `is_subtype_v<P, Q>` | trait | Protocol subtyping (Gay-Hole rules) |
+| `wire_compatible_v<P, Q>` | trait | Subtyping with branch-index alignment |
+| `payload_subtype<T, U>` | customization point | Payload wire relation |
+| `protocol_fingerprint_v<P>` | value | Canonical protocol fingerprint (FNV-1a) |
+| `handshake<P>(transport)` | function | Version handshake; returns `result<endpoint<P>>` |
+| `handshake_as<P, Q>(transport)` | function | Handshake speaking `Q`, compat `P` |
+| `predecessor<P>` | customization point | Previous protocol generation |
+| `co_handshake<P>(transport, token)` | function | Async handshake (C++20) |
 | `codec<T>` | customization point | Message serialization |
 | `memory_transport` | class | In-memory transport |
 | `make_pair<P>()` | function | Connected endpoint pair for `P` and `dual_t<P>` |
@@ -269,7 +292,8 @@ are available as an opt-in: configure with
 `-DPARLEY_BUILD_SIM_TESTS=ON` at C++20 to build
 `parley_sim_tests`, which runs async sessions over
 simulated TCP under seeded loss, reorder, jitter, node
-death, and cancellation. simulnetx 1.1.1 is located with
+death, and cancellation, including version-handshake
+scenarios under the same link conditions. simulnetx 1.1.1 is located with
 `find_package` when installed and fetched at the pinned
 v1.1.1 tag otherwise. The library itself does not depend
 on simulnetx.

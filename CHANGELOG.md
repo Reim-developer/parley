@@ -1,6 +1,55 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+Protocol subtyping and version handshake. No breaking
+changes; framing and existing diagnostics are unchanged.
+The license change below takes effect with this
+release.
+
+Added:
+
+- Protocol subtyping: `parley::is_subtype_v<P, Q>`
+  (Gay-Hole rules: send covariant, recv contravariant,
+  select narrows, offer widens, coinductive recursion),
+  `parley::wire_compatible_v<P, Q>` (subtyping with
+  branch-index alignment), and the `payload_subtype`
+  customization point (identity, `bool -> uint8_t`, and
+  enum -> underlying defaults). Curated compile-time
+  diagnostics per failure class; C++20 concepts
+  `subtype_of` and `wire_compatible_with` mirror the
+  traits. Binary protocols only; multiparty subtyping
+  is not provided.
+- `endpoint::coerce<Q>()` and
+  `async_endpoint::coerce<Q>()`: rewrap an endpoint
+  under a wire-compatible subtype with no I/O and no
+  allocation; coerced sessions are byte-identical to
+  uncoerced ones.
+- Protocol fingerprints:
+  `parley::protocol_fingerprint_v<P>` (FNV-1a over a
+  canonical structural encoding, identical across
+  compilers), with `label_id` and `payload_tag`
+  customization points and `field_tags` for struct
+  payloads.
+- Version handshake: `parley::handshake<P>(transport)`
+  and `parley::handshake_as<P, Q>(transport)` exchange
+  a 22-byte hello (magic, version, fingerprint, compat
+  fingerprint) before any session byte. `predecessor<P>`
+  declares the previous generation (compile-checked:
+  `P` must be a subtype of it); `protocol_version<P>`
+  is carried for diagnostics. `co_handshake` and
+  `co_handshake_as` are the async forms, with
+  cancellation support.
+- `error::protocol_mismatch` (appended; existing values
+  unchanged). `error_info` carries the low 32 bits of
+  the expected and received fingerprints.
+
+Fixed:
+
+- `result<void, E>` failed to compile when constructed
+  from a custom error enum; the error constructor now
+  assigns the error context under `if constexpr`, as
+  `result<T, E>` already did. Regression 005 covers it.
 
 Changed:
 
@@ -12,9 +61,10 @@ Tests:
 
 - Deterministic chaos tests over simulnetx (opt-in,
   `PARLEY_BUILD_SIM_TESTS`): seeded loss/reorder/jitter,
-  node-death, and cancellation scenarios for the async
-  transport seam. Test infrastructure only; the library
-  API is unchanged.
+  node-death, cancellation, and version-handshake
+  scenarios for the async transport seam. Test
+  infrastructure only; the library API is unchanged by
+  the chaos tests themselves.
 
 ## 0.4.0
 

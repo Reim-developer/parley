@@ -20,11 +20,33 @@ parley is pre-1.0. The stability contract for 0.x:
 
 ## Protocol evolution
 
-A branch selection travels as the branch's index: its
-position in the order branches are written in the protocol
-type. Branch order is therefore part of the wire format of
-a protocol. Compatible evolution of a deployed protocol is
-append-only:
+The supported evolution path is protocol subtyping with
+the version handshake (0.5.0):
+
+- A new protocol generation `P` declares the previous
+  generation through `predecessor<P>`; the declaration
+  requires `P` to be a subtype of its predecessor
+  (internal choice narrows, external choice widens,
+  payloads vary by the wire relation), checked at
+  compile time.
+- `handshake<P>` verifies compatibility before any
+  session byte through the protocol fingerprint and
+  the predecessor's compat fingerprint, so a newer peer
+  interoperates with an older one and a mismatched peer
+  fails with `error::protocol_mismatch`.
+- The fingerprint encoding (canonical structural
+  encoding, payload tags, label ids) and the 22-byte
+  hello format are part of the wire compatibility
+  surface: two parley versions compute the same
+  fingerprint for the same protocol and tags. Encoding
+  changes, if ever needed, land only in minor releases
+  and are called out in the changelog.
+
+Branch order remains part of the wire format of a
+protocol: a branch selection travels as the branch's
+index, its position in the order branches are written
+in the protocol type. Append-only evolution stays
+compatible within the subtyping rules:
 
 - New branches are added at the end of a choice. Existing
   branches keep their positions and indices.
@@ -57,7 +79,15 @@ only when both peers decode the extended form.
   when `PARLEY_BUILD_ASIO_EXAMPLE` is enabled.
 - `error` enumerators are append-only: new values are
   added at the end and existing values are never
-  renumbered. `error::cancelled` was added in 0.3.0.
+  renumbered. `error::cancelled` was added in 0.3.0;
+  `error::protocol_mismatch` was added in 0.5.0.
+- The subtyping traits (`is_subtype_v`,
+  `wire_compatible_v`, `payload_subtype`), endpoint
+  coercion, protocol fingerprints (`protocol_fingerprint_v`,
+  `label_id`, `payload_tag`), and the handshake
+  (`handshake`, `handshake_as`, `co_handshake`,
+  `co_handshake_as`, `predecessor`, `protocol_version`)
+  are part of the public API surface from 0.5.0.
 
 1.0.0 will be declared when the API is frozen and the
 library has survived real use without serious bugs. From

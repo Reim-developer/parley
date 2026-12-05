@@ -257,6 +257,7 @@ endpoint operations are `[[nodiscard]]`.
 | `invalid_state` | operation on a consumed endpoint |
 | `would_block` | transport has no bytes yet; retry the receive |
 | `cancelled` | async operation cancelled through its token |
+| `protocol_mismatch` | handshake fingerprint mismatch; no session byte exchanged |
 
 `to_string(error)` returns the enumerator name.
 
@@ -272,6 +273,7 @@ meaningful:
 | `decode_failed` | 0 | payload bytes available |
 | `protocol_violation` (branch index) | branch count | index received |
 | `protocol_violation` (malformed branch frame) | 4 | payload bytes |
+| `protocol_mismatch` | low 32 bits of the expected peer fingerprint | low 32 bits of the received fingerprint |
 
 `to_string(error_info)` formats code and fields, e.g.
 `frame_too_large (expected 1024, observed 5000)`. The
@@ -280,6 +282,183 @@ than `MaxFrame` returns `frame_too_large` before any byte
 is written.
 
 Protocol misuse is never in this list: it does not compile.
+
+## Protocol subtyping and version handshake
+
+`parley::is_subtype_v<P, Q>` holds when an endpoint of
+protocol `P` can be used where protocol `Q` is expected:
+`P` simulates `Q` against a peer behaving as `dual_t<Q>`.
+The rules are the Gay-Hole session subtyping rules
+adapted to parley's algebra and wire:
+
+| Relation | Holds iff |
+|---|---|
+| `end <: end` | always |
+| `send<T, C> <: send<U, D>` | `payload_subtype<T, U>` and `C <: D` |
+| `recv<T, C> <: recv<U, D>` | `payload_subtype<U, T>` and `C <: D` |
+| `select<PB...> <: select<QB...>` | labels(P) ⊆ labels(Q), and `cont_P(L) <: cont_Q(L)` for L in P |
+| `offer<PB...> <: offer<QB...>` | labels(Q) ⊆ labels(P), and `cont_P(L) <: cont_Q(L)` for L in Q |
+| `rec` / `var` | coinductive: `rec<L, B>` is checked through its unfolding; a state pair already under check is assumed to hold |
+
+Internal choice narrows (the subtype chooses among fewer
+labels); external choice widens (the subtype handles
+every label the peer may choose). `seq<...>` participates
+through its expansion. Subtyping is reflexive and
+transitive, and duality reverses it: `P <: Q` implies
+`dual_t<Q> <: dual_t<P>`.
+
+`payload_subtype<T, U>` is a wire relation: every
+encoding of `T` decodes successfully as `U`. The default
+is type identity. Built-in pairs: `bool -> std::uint8_t`
+and `E -> std::underlying_type_t<E>` for enums.
+Encodings that are bit-identical but reinterpret values
+(`std::int32_t` / `std::uint32_t`) are not wire subtypes
+by default. A user specialization of `payload_subtype`
+asserts the wire property for a pair; the library cannot
+verify user specializations.
+
+`parley::wire_compatible_v<P, Q>` strengthens subtyping
+with branch-index alignment: shared labels carry the
+same positional index in both choices. Branch selections
+travel as indices, so traffic already exchanged under
+`P` is interpretable as `Q` traffic only under index
+alignment.
+
+`parley::assert_subtype<P, Q>()` and
+`parley::assert_wire_compatible<P, Q>()` turn a failed
+check into one curated `static_assert` per failure class
+(operation mismatch, payload mismatch, select branch not
+offered, offer branch missing, index mismatch, depth
+budget exceeded); the failing subterms and label appear
+in the instantiation context.
+`parley::subtype_result_t<P, Q>` exposes the failure
+record programmatically. Under C++20, `subtype_of` and
+`wire_compatible_with` concepts mirror the traits.
+
+Subtyping applies to binary protocols. Multiparty
+subtyping is not provided: the binary rules do not lift
+to global protocols directly (a global subtype can
+project to non-subtype local protocols), and
+`mp_endpoint` has no coercion operation.
+
+### Coercion
+
+`endpoint::coerce<Q>()` and `async_endpoint::coerce<Q>()`
+rewrap an endpoint as protocol `Q`, moving the session
+state unchanged. Requirements and properties:
+
+- `wire_compatible_v<P, Q>` must hold; a violation is a
+  compile-time error naming the failure class.
+- The alive flag is preserved: coercing a consumed
+  endpoint yields a consumed endpoint, and operations on
+  it return `error::invalid_state`.
+- Coercion performs no transport I/O and allocates
+  nothing. A coerced session produces transport bytes
+  identical to the same session run uncoerced under `Q`.
+- Coerced endpoints compose with flow chains and loops
+  unchanged.
+
+### Protocol fingerprints
+
+`parley::protocol_fingerprint_v<P>` is a 64-bit FNV-1a
+hash over a canonical structural encoding of `P`:
+
+| Protocol | Encoding |
+|---|---|
+| `end` | `0x00` |
+| `send<T, C>` | `0x01`, payload tag u64 LE, `enc(C)` |
+| `recv<T, C>` | `0x02`, payload tag u64 LE, `enc(C)` |
+| `select<B...>` | `0x03`, count u32 LE, per branch: label id u64 LE, `enc(continuation)` |
+| `offer<B...>` | `0x04`, as `select` |
+| `rec<L, B>` | `0x05`, `enc(B)` with `L` bound |
+| `var<L>` | `0x06`, de Bruijn index of `L` u32 LE |
+
+The encoding uses no compiler-specific type names, so
+the value is identical across compilers and platforms
+for the same protocol, payload tags, and label ids.
+Fingerprints are directional (`send` and `recv` encode
+differently); `rec` label names do not contribute, so
+alpha-renamed protocols fingerprint equally.
+
+Customization points:
+
+- `parley::label_id<L>::value` distinguishes branch
+  labels. The default is 0 for every label: protocols
+  differing only in label identity then fingerprint
+  equally. Assign distinct ids to labels that must be
+  distinguished.
+- `parley::payload_tag<T>::value` identifies a payload
+  type by its wire encoding. Built in for arithmetic
+  types (kind and width), enums (underlying tag mixed
+  with `0xe0`), `std::string`, `std::vector<T>`,
+  `std::optional<T>`, `std::array<T, N>`, `std::pair`,
+  and `std::tuple`. Two distinct enums with the same
+  underlying type share a tag by default. Struct payloads
+  have no default tag and fail to compile until
+  `payload_tag` is specialized; `parley::field_tags<...>`
+  derives a tag from field types in declaration order.
+
+The 64-bit hash detects version skew and
+misconfiguration; it is not authentication, and
+collisions are possible in principle.
+
+### Version handshake
+
+`parley::handshake<P>(transport)` exchanges a 22-byte
+hello with the peer before any session byte, verifies
+compatibility, and returns `result<endpoint<P>>`:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `"PRLY"` |
+| 4 | 2 | protocol version, u16 little-endian |
+| 6 | 8 | protocol fingerprint, u64 little-endian |
+| 14 | 8 | compat fingerprint, u64 little-endian (0 when no predecessor is declared) |
+
+Each side sends its hello, then reads the peer's.
+Acceptance: the peer's fingerprint or compat fingerprint
+equals `protocol_fingerprint_v<dual_t<Q>>` for `Q` the
+local protocol or its declared predecessor.
+
+- `parley::predecessor<P>::type` declares the previous
+  generation of `P`. `P` must be a subtype of its
+  predecessor; the declaration is checked at compile
+  time. The compat fingerprint is the predecessor's
+  fingerprint. The older side of a version skew needs no
+  knowledge of the newer protocol.
+- `parley::protocol_version<P>::value` (default 1) is
+  carried in the hello for diagnostics; acceptance is
+  fingerprint-based.
+- `parley::handshake_as<P, Q>(transport)` declares `Q`
+  on the wire with `P` as its compat protocol and
+  returns `endpoint<Q>`. It requires `is_subtype_v<P, Q>`
+  and accepts peers speaking `dual_t<Q>`. Session-start
+  coercion through the handshake needs subtyping only,
+  not wire compatibility: every branch index on the wire
+  is `Q`'s from the first byte.
+
+Failure behavior: a mismatch returns
+`error::protocol_mismatch` and produces no endpoint; no
+session byte is exchanged. A peer that closes before the
+hello completes yields `peer_closed` (no byte received)
+or `truncated_frame` (expected 22, observed = bytes
+received). Bad magic yields `protocol_mismatch`. The
+synchronous handshake requires a transport that does not
+report `would_block` during the 22-byte hello;
+`would_block` is reported as `transport_error` because a
+partial hello cannot be resumed. The async handshake
+(`co_handshake`, below) is the non-blocking path.
+
+One predecessor deep: multi-generation skew is handled
+by upgrading the oldest side, or by bridging with
+`handshake_as` (subtyping is transitive, so a v3
+implementation can speak v1 to a v1 peer). A server
+serving two client generations runs the handshake for
+the older server protocol: it accepts both generations
+and speaks the older protocol to both. Speaking the
+newer protocol to newer clients while accepting older
+ones requires dispatching on the negotiated generation,
+which this version does not provide.
 
 ## Transports
 
@@ -584,6 +763,21 @@ frames, `MaxFrame` applied on send and receive, the same
 synchronous endpoint over compatible byte streams
 interoperate.
 
+### Async handshake
+
+`parley::co_handshake<P>(transport, token = {})` is the
+async form of `handshake<P>`: it exchanges the 22-byte
+hello over an async transport and returns
+`task<result<async_endpoint<P>>>`.
+`parley::co_handshake_as<P, Q>(transport, token = {})`
+is the async form of `handshake_as`. The hello format,
+acceptance rule, and error mapping match the synchronous
+handshake. Cancellation through the token finishes the
+handshake with `error::cancelled` and aborts the
+channel. The exchange runs through one operation state
+with the same exactly-once completion discipline as
+endpoint operations.
+
 ### Operations
 
 `async_endpoint<P, T, MaxFrame = default_max_frame>` is
@@ -812,7 +1006,9 @@ auto sent = co_await std::move(client).co_send_to(Server{}, Auth{7});
 
 With concepts available (`__cpp_concepts`), parley also
 provides `parley::protocol<P>` and `parley::transport<T>`
-concepts mirroring the static_assert checks, for use in
+concepts mirroring the static_assert checks, and
+`parley::subtype_of<P, Q>` / `parley::wire_compatible_with<P, Q>`
+concepts mirroring the subtyping traits, for use in
 user signatures. The curated static_assert diagnostics
 remain the primary error surface on every standard; no API
 requires C++20.
