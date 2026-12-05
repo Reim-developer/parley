@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Changed:
+
+- License changed to Apache-2.0 only (previously MIT
+  OR Apache-2.0). Releases up to v0.4.0 remain
+  available under their original terms.
+
 ## 0.4.0
 
 Async flow chains and error-handling abstraction. No

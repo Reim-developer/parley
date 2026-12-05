@@ -267,6 +267,6 @@ assert both rejection and diagnostic text.
 
 ## License
 
-Dual-licensed under MIT and Apache-2.0. See
-`LICENSE-MIT` and `LICENSE-APACHE`. Attribution notices are in the
-`NOTICE` file.
+Licensed under the Apache License, Version 2.0. See
+[LICENSE](LICENSE) for the license text and
+[NOTICE](NOTICE) for attribution notices.
