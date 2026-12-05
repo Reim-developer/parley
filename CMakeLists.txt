@@ -15,6 +15,8 @@ option(PARLEY_BUILD_TESTS "Build parley tests" ${PARLEY_TOP_LEVEL})
 option(PARLEY_BUILD_EXAMPLES "Build parley examples" ${PARLEY_TOP_LEVEL})
 option(PARLEY_INSTALL "Install parley" ${PARLEY_TOP_LEVEL})
 option(PARLEY_FUZZING "Build the libFuzzer target" OFF)
+option(PARLEY_BUILD_SIM_TESTS
+    "Build deterministic chaos tests over simulnetx (requires C++20)" OFF)
 
 add_library(parley INTERFACE)
 add_library(parley::parley ALIAS parley)
@@ -93,6 +95,44 @@ if(PARLEY_BUILD_TESTS)
                 -Wall -Wextra -Werror)
         endif()
         gtest_discover_tests(parley_regressions)
+    endif()
+
+    # Deterministic chaos tests over simulnetx: seeded
+    # loss, reorder, and jitter against the async
+    # transport seam. Off by default; the library and
+    # the default test build do not depend on simulnetx.
+    if(PARLEY_BUILD_SIM_TESTS)
+        if(NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD LESS 20)
+            message(FATAL_ERROR
+                "PARLEY_BUILD_SIM_TESTS requires C++20 "
+                "(the sim tests exercise the async API); "
+                "configure with -DCMAKE_CXX_STANDARD=20")
+        endif()
+        find_package(simulnetx 1.1.1 QUIET)
+        if(NOT simulnetx_FOUND)
+            FetchContent_Declare(simulnetx
+                GIT_REPOSITORY
+                    https://github.com/Reim-developer/simulnetx.git
+                GIT_TAG v1.1.1)
+            FetchContent_MakeAvailable(simulnetx)
+        endif()
+        add_executable(parley_sim_tests tests/test_async_sim.cxx)
+        target_link_libraries(parley_sim_tests PRIVATE parley
+            simulnetx::simulnetx GTest::gtest_main Threads::Threads)
+        if(MSVC)
+            target_compile_options(parley_sim_tests PRIVATE
+                /W4 /WX /bigobj)
+            # Same MSVC parallel-codegen sensitivity as
+            # the multiparty flow test TU; serialize
+            # codegen for the sim test TU only.
+            set_source_files_properties(
+                tests/test_async_sim.cxx
+                PROPERTIES COMPILE_OPTIONS "/cgthreads1")
+        else()
+            target_compile_options(parley_sim_tests PRIVATE
+                -Wall -Wextra -Werror)
+        endif()
+        gtest_discover_tests(parley_sim_tests)
     endif()
 
     # Compile-fail tests: each source must fail to compile,
