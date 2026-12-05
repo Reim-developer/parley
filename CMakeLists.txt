@@ -55,6 +55,16 @@ if(PARLEY_BUILD_TESTS)
         target_sources(parley_tests PRIVATE tests/test_async.cxx
             tests/test_async_mp.cxx tests/test_async_flow.cxx
             tests/test_async_mp_flow.cxx)
+        if(MSVC)
+            # MSVC 14.52 intermittently crashes (C1001)
+            # in parallel backend codegen on the
+            # multiparty flow test TU, whose
+            # instantiations are the deepest in the
+            # suite. Serialize codegen for that TU only.
+            set_source_files_properties(
+                tests/test_async_mp_flow.cxx
+                PROPERTIES COMPILE_OPTIONS "/cgthreads1")
+        endif()
     endif()
     target_link_libraries(parley_tests PRIVATE parley GTest::gtest_main
         Threads::Threads)
