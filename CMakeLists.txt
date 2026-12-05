@@ -223,7 +223,12 @@ endif()
 
 if(PARLEY_BUILD_EXAMPLES)
     find_package(Threads REQUIRED)
-    foreach(PARLEY_EXAMPLE auth_query ping_pong file_transfer order_protocol mp_auth_log mp_trade mp_two_phase flow_tour)
+    set(PARLEY_EXAMPLE_LIST auth_query ping_pong file_transfer order_protocol mp_auth_log mp_trade mp_two_phase flow_tour)
+    # Async examples require C++20 coroutines.
+    if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
+        list(APPEND PARLEY_EXAMPLE_LIST async_ping_pong async_file_transfer)
+    endif()
+    foreach(PARLEY_EXAMPLE ${PARLEY_EXAMPLE_LIST})
         add_executable(parley_example_${PARLEY_EXAMPLE}
             examples/${PARLEY_EXAMPLE}.cxx)
         target_link_libraries(parley_example_${PARLEY_EXAMPLE}
