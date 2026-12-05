@@ -532,6 +532,22 @@ task<void> await_or_value_void(U&& u, std::true_type) {
     co_return;
 }
 
+// Runs one void-returning handler: plain void handlers
+// are called directly, task<void> handlers are awaited.
+// A function template (not a generic lambda) so the
+// discarded branch is never instantiated.
+template <class Visitor, class Alt>
+task<void> run_handler_void(Visitor& visitor, Alt&& alt) {
+    if constexpr (std::is_void_v<call_result_t<Visitor&, Alt&&>>) {
+        visitor(std::move(alt));
+    } else {
+        auto u = visitor(std::move(alt));
+        co_await await_or_value_void(std::move(u),
+                                     is_task<std::decay_t<decltype(u)>>{});
+    }
+    co_return;
+}
+
 // --- async transport shape detection ------------------------
 //
 // Completion probes: a transport's async_send must be
@@ -890,6 +906,33 @@ struct op_awaitable {
     cancellation_registration registration;
     bool is_send = true;
 
+    op_awaitable() = default;
+    op_awaitable(std::shared_ptr<async_op_state<Channel>> state,
+                 cancellation_token tok, bool send)
+        : st(std::move(state)), token(std::move(tok)), is_send(send) {}
+
+    op_awaitable(const op_awaitable&) = delete;
+    op_awaitable& operator=(const op_awaitable&) = delete;
+
+    // Moving transfers ownership of the operation; the
+    // moved-from awaitable must not clear `alive`.
+    op_awaitable(op_awaitable&& other) noexcept
+        : st(std::move(other.st)),
+          token(std::move(other.token)),
+          registration(std::move(other.registration)),
+          is_send(other.is_send) {}
+
+    op_awaitable& operator=(op_awaitable&& other) noexcept {
+        if (this != &other) {
+            if (st) st->alive.store(false, std::memory_order_release);
+            st = std::move(other.st);
+            token = std::move(other.token);
+            registration = std::move(other.registration);
+            is_send = other.is_send;
+        }
+        return *this;
+    }
+
     ~op_awaitable() {
         if (st) st->alive.store(false, std::memory_order_release);
     }
@@ -923,6 +966,16 @@ template <class Channel, class Build>
 struct send_awaitable : op_awaitable<Channel> {
     Build build;
 
+    send_awaitable(std::shared_ptr<async_op_state<Channel>> state,
+                   cancellation_token tok, Build b)
+        : op_awaitable<Channel>(std::move(state), std::move(tok), true),
+          build(std::move(b)) {}
+
+    send_awaitable(send_awaitable&&) = default;
+    send_awaitable& operator=(send_awaitable&&) = default;
+    send_awaitable(const send_awaitable&) = delete;
+    send_awaitable& operator=(const send_awaitable&) = delete;
+
     auto await_resume() {
         using result_type = decltype(build(std::move(this->st->channel)));
         if (this->st->err.code != error::ok) {
@@ -937,6 +990,16 @@ struct send_awaitable : op_awaitable<Channel> {
 template <class Channel, class Build>
 struct recv_awaitable : op_awaitable<Channel> {
     Build build;
+
+    recv_awaitable(std::shared_ptr<async_op_state<Channel>> state,
+                   cancellation_token tok, Build b)
+        : op_awaitable<Channel>(std::move(state), std::move(tok), false),
+          build(std::move(b)) {}
+
+    recv_awaitable(recv_awaitable&&) = default;
+    recv_awaitable& operator=(recv_awaitable&&) = default;
+    recv_awaitable(const recv_awaitable&) = delete;
+    recv_awaitable& operator=(const recv_awaitable&) = delete;
 
     auto await_resume() {
         using result_type = decltype(build(std::move(this->st->channel),
@@ -1108,7 +1171,7 @@ public:
             return next::adopt(std::move(ch));
         };
         return detail::send_awaitable<channel_type, decltype(build)>{
-            {st, std::move(token), {}, true}, build};
+            st, std::move(token), build};
     }
 
     [[nodiscard]] auto co_recv(cancellation_token token = {}) && {
@@ -1146,7 +1209,7 @@ public:
             }
         };
         return detail::recv_awaitable<channel_type, decltype(build)>{
-            {st, std::move(token), {}, false}, build};
+            st, std::move(token), build};
     }
 
     template <class Label>
@@ -1183,7 +1246,7 @@ public:
             return next::adopt(std::move(ch));
         };
         return detail::send_awaitable<channel_type, decltype(build)>{
-            {st, std::move(token), {}, true}, build};
+            st, std::move(token), build};
     }
 
     [[nodiscard]] auto co_offer(cancellation_token token = {}) && {
@@ -1215,7 +1278,7 @@ public:
                 index, std::move(ch));
         };
         return detail::recv_awaitable<channel_type, decltype(build)>{
-            {st, std::move(token), {}, false}, build};
+            st, std::move(token), build};
     }
 
     template <class Visitor>
@@ -1447,6 +1510,9 @@ auto async_memory_pair()
                 std::move(transports.second))};
 }
 
+template <class R, class F>
+struct co_loop_body;
+
 namespace detail {
 
 // --- co_match -------------------------------------------------
@@ -1454,6 +1520,7 @@ namespace detail {
 // Handler returns unify on awaited types: a handler may
 // return task<U> or a plain U, where U follows the
 // synchronous match rules (uniform type, result<U>
+// flattening, loop-outcome unification).
 // flattening, loop-outcome unification).
 
 template <class Visitor, class P, class T, std::size_t MaxFrame, class... B>
@@ -1554,13 +1621,11 @@ auto co_match_impl(async_endpoint<P, T, MaxFrame> ep, Visitor visitor,
         auto variant = std::move(offered_r).value();
         co_return co_await std::visit(
             [&](auto&& alt) -> task<result<value_type>> {
-                auto u = visitor(std::move(alt));
                 if constexpr (std::is_void_v<typename traits::return_type>) {
-                    co_await await_or_value_void(
-                        std::move(u),
-                        is_task<std::decay_t<decltype(u)>>{});
+                    co_await run_handler_void(visitor, std::move(alt));
                     co_return result<value_type>{};
                 } else {
+                    auto u = visitor(std::move(alt));
                     auto awaited = co_await await_or_value(
                         std::move(u),
                         is_task<std::decay_t<decltype(u)>>{});
@@ -1588,9 +1653,25 @@ auto co_match_impl(async_endpoint<P, T, MaxFrame> ep, Visitor visitor,
 
 // --- co_loop ---------------------------------------------------
 
+// R is read from co_body<R>'s template argument when the
+// body is a co_loop_body, so the recommended path never
+// probes the user's lambda in an unevaluated context.
+// Other bodies deduce R from the body call's awaited
+// return type.
 template <class EP, class Body>
-using co_loop_result_t = typename loop_shape<awaited_t<call_result_t<
-    std::decay_t<Body>&, std::decay_t<EP>&&>>>::r_type;
+struct co_loop_result {
+    using type = typename loop_shape<awaited_t<call_result_t<
+        std::decay_t<Body>&, std::decay_t<EP>&&>>>::r_type;
+};
+
+template <class EP, class R, class F>
+struct co_loop_result<EP, co_loop_body<R, F>> {
+    using type = R;
+};
+
+template <class EP, class Body>
+using co_loop_result_t =
+    typename co_loop_result<EP, std::decay_t<Body>>::type;
 
 template <class EP, class Body>
 auto co_loop_impl(EP current, Body body)
@@ -1869,13 +1950,11 @@ auto co_mp_match_impl(async_mp_endpoint<G, Role, T, MaxFrame, Local> ep,
         auto variant = std::move(offered_r).value();
         co_return co_await std::visit(
             [&](auto&& alt) -> task<result<value_type>> {
-                auto u = visitor(std::move(alt));
                 if constexpr (std::is_void_v<typename traits::return_type>) {
-                    co_await await_or_value_void(
-                        std::move(u),
-                        is_task<std::decay_t<decltype(u)>>{});
+                    co_await run_handler_void(visitor, std::move(alt));
                     co_return result<value_type>{};
                 } else {
+                    auto u = visitor(std::move(alt));
                     auto awaited = co_await await_or_value(
                         std::move(u),
                         is_task<std::decay_t<decltype(u)>>{});
@@ -2006,7 +2085,7 @@ public:
             return next::adopt(std::move(ch));
         };
         return detail::send_awaitable<channel_type, decltype(build)>{
-            {st, std::move(token), {}, true}, build};
+            st, std::move(token), build};
     }
 
     template <class From>
@@ -2061,7 +2140,7 @@ public:
             }
         };
         return detail::recv_awaitable<channel_type, decltype(build)>{
-            {st, std::move(token), {}, false}, build};
+            st, std::move(token), build};
     }
 
     template <class Label>
@@ -2100,7 +2179,7 @@ public:
             return next::adopt(std::move(ch));
         };
         return detail::send_awaitable<channel_type, decltype(build)>{
-            {st, std::move(token), {}, true}, build};
+            st, std::move(token), build};
     }
 
     [[nodiscard]] auto co_offer(cancellation_token token = {}) && {
@@ -2136,7 +2215,7 @@ public:
                 index, std::move(ch));
         };
         return detail::recv_awaitable<channel_type, decltype(build)>{
-            {st, std::move(token), {}, false}, build};
+            st, std::move(token), build};
     }
 
     template <class Visitor>

@@ -254,6 +254,72 @@ TEST(AsyncMatchLoop, CoMatchGenericVisitorAndFlatten) {
     ASSERT_TRUE(server.done());
 }
 
+TEST(AsyncMatchLoop, CoMatchVoidHandlers) {
+    using proto = parley::offer<
+        parley::branch<More, parley::recv<Ping>>,
+        parley::branch<Stop, parley::end>>;
+    auto [b, a] = parley::async_memory_pair<parley::dual_t<proto>>();
+    int seen = 0;
+    auto server = [&seen](parley::async_endpoint<
+                          proto, parley::async_memory_transport> ep)
+        -> parley::task<parley::result<void>> {
+        co_return co_await std::move(ep).co_match(parley::overloaded{
+            parley::handler<More>(
+                [&seen](auto&& o) -> parley::task<void> {
+                    auto ping = co_await std::move(o).co_recv();
+                    if (ping) seen = static_cast<int>(ping.value().msg.n);
+                    co_return;
+                }),
+            parley::handler<Stop>([&seen](auto&&) { seen = -1; })});
+    }(std::move(b));
+    server.start();
+    auto client = [](parley::async_endpoint<parley::dual_t<proto>,
+                                            parley::async_memory_transport>
+                         ep) -> parley::task<parley::result<void>> {
+        auto sel = co_await std::move(ep).co_select(More{});
+        if (!sel) co_return sel.error_info();
+        auto sent = co_await std::move(sel).value().co_send(Ping{9});
+        if (!sent) co_return sent.error_info();
+        co_return parley::result<void>{};
+    }(std::move(a));
+    auto r = parley::sync_wait(std::move(client));
+    ASSERT_TRUE(r) << parley::to_string(r.error());
+    EXPECT_TRUE(server.done());
+    EXPECT_EQ(seen, 9);
+}
+
+TEST(AsyncEndpoint, StoredAwaitableCanBeMoved) {
+    using proto = parley::send<Ping, parley::recv<Pong>>;
+    auto [b, a] = parley::async_memory_pair<proto>();
+    auto peer = [](parley::async_endpoint<parley::dual_t<proto>,
+                                          parley::async_memory_transport>
+                       ep) -> parley::task<parley::result<void>> {
+        auto got = co_await std::move(ep).co_recv();
+        if (!got) co_return got.error_info();
+        auto sent = co_await std::move(got)
+                        .value()
+                        .next.co_send(Pong{got.value().msg.n + 1});
+        if (!sent) co_return sent.error_info();
+        co_return parley::result<void>{};
+    }(std::move(b));
+    peer.start();
+    auto mine = [](parley::async_endpoint<proto,
+                                          parley::async_memory_transport>
+                       ep) -> parley::task<parley::result<std::uint32_t>> {
+        auto send_op = std::move(ep).co_send(Ping{41});
+        auto moved_op = std::move(send_op);
+        auto sent = co_await std::move(moved_op);
+        if (!sent) co_return sent.error_info();
+        auto got = co_await std::move(sent).value().co_recv();
+        if (!got) co_return got.error_info();
+        co_return got.value().msg.n;
+    }(std::move(a));
+    auto r = parley::sync_wait(std::move(mine));
+    ASSERT_TRUE(r) << parley::to_string(r.error());
+    EXPECT_EQ(r.value(), 42u);
+    EXPECT_TRUE(peer.done());
+}
+
 TEST(AsyncTask, SyncWaitRethrows) {
     auto boom = []() -> parley::task<int> {
         throw std::runtime_error("boom");
