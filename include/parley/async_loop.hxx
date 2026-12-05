@@ -24,135 +24,17 @@ namespace detail {
 // return task<U> or a plain U, where U follows the
 // synchronous match rules (uniform type, result<U>
 // flattening, loop-outcome unification).
-// flattening, loop-outcome unification).
-
-template <class Visitor, class P, class T, std::size_t MaxFrame, class... B>
-struct async_match_traits;
-
-template <class Visitor, class P, class T, std::size_t MaxFrame, class B0,
-          class... Rest>
-struct async_match_traits<Visitor, P, T, MaxFrame, B0, Rest...> {
-    using first_alt = offered<typename B0::label,
-                              async_endpoint<typename B0::cont, T, MaxFrame>>;
-    using return_type =
-        awaited_t<safe_invoke_result_t<Visitor&, first_alt&&>>;
-
-    using unify = loop_unify<
-        return_type,
-        awaited_t<safe_invoke_result_t<
-            Visitor&,
-            offered<typename Rest::label,
-                    async_endpoint<typename Rest::cont, T, MaxFrame>>&&>>...>;
-    static constexpr bool loop_unified =
-        unify::all_shaped && unify::has_ep && unify::has_r &&
-        !unify::ep_conflict && !unify::r_conflict;
-    static constexpr bool loop_conflict =
-        unify::all_shaped && !unify::ep_conflict && unify::r_conflict;
-    using loop_ep = std::conditional_t<unify::has_ep,
-                                       typename unify::ep_type,
-                                       async_endpoint<P, T, MaxFrame>>;
-    using loop_r = typename unify::r_type;
-
-    using value_type = std::conditional_t<
-        loop_unified || loop_conflict, loop_outcome<loop_ep, loop_r>,
-        typename result_value<return_type>::type>;
-    static constexpr bool flatten =
-        loop_unified || result_value<return_type>::is_result;
-
-    static constexpr bool all_invocable =
-        std::is_invocable_v<Visitor&, first_alt&&> &&
-        (std::is_invocable_v<
-             Visitor&,
-             offered<typename Rest::label,
-                     async_endpoint<typename Rest::cont, T, MaxFrame>>&&> &&
-         ...);
-
-    static constexpr bool uniform_return =
-        !all_invocable ||
-        (std::is_same_v<
-             return_type,
-             awaited_t<safe_invoke_result_t<
-                 Visitor&,
-                 offered<typename Rest::label,
-                         async_endpoint<typename Rest::cont, T,
-                                        MaxFrame>>&&>>> &&
-         ...);
-};
 
 template <class Visitor, class P, class Head, class T, std::size_t MaxFrame>
-struct async_match_return {
-    using return_type = void;
-    using value_type = void;
-    static constexpr bool flatten = false;
-    static constexpr bool all_invocable = false;
-    static constexpr bool uniform_return = true;
-    static constexpr bool loop_unified = false;
-    static constexpr bool loop_conflict = false;
-    using loop_ep = async_endpoint<P, T, MaxFrame>;
-    using loop_r = void;
-};
+struct async_match_return
+    : match_fallback<async_endpoint<P, T, MaxFrame>, false> {};
 
 template <class Visitor, class P, class... B, class T, std::size_t MaxFrame>
 struct async_match_return<Visitor, P, offer<B...>, T, MaxFrame>
-    : async_match_traits<Visitor, P, T, MaxFrame, B...> {};
-
-template <class P, class T, std::size_t MaxFrame, class Visitor>
-auto co_match_impl(async_endpoint<P, T, MaxFrame> ep, Visitor visitor,
-                   cancellation_token token)
-    -> task<result<typename async_match_return<std::decay_t<Visitor>, P,
-                                               head_t<P>, T,
-                                               MaxFrame>::value_type>> {
-    using traits = async_match_return<std::decay_t<Visitor>, P, head_t<P>, T,
-                                      MaxFrame>;
-    using value_type = typename traits::value_type;
-    static_assert(traits::all_invocable,
-                  "parley: offer handler missing: the visitor must be "
-                  "callable with every branch of this offer");
-    static_assert(!traits::loop_conflict,
-                  "parley: loop outcome handlers disagree on the "
-                  "loop result type");
-    static_assert(traits::uniform_return || traits::loop_unified ||
-                      traits::loop_conflict,
-                  "parley: offer handlers must all return the same "
-                  "type");
-    auto offered_r = co_await std::move(ep).co_offer(std::move(token));
-    if (!offered_r) co_return offered_r.error_info();
-    if constexpr (traits::all_invocable &&
-                  (traits::uniform_return || traits::loop_unified) &&
-                  !traits::loop_conflict &&
-                  head_kind_v<P> == head_kind::offer) {
-        auto variant = std::move(offered_r).value();
-        co_return co_await std::visit(
-            [&](auto&& alt) -> task<result<value_type>> {
-                if constexpr (std::is_void_v<typename traits::return_type>) {
-                    co_await run_handler_void(visitor, std::move(alt));
-                    co_return result<value_type>{};
-                } else {
-                    auto u = visitor(std::move(alt));
-                    auto awaited = co_await await_or_value(
-                        std::move(u),
-                        is_task<std::decay_t<decltype(u)>>{});
-                    if constexpr (traits::loop_unified) {
-                        co_return to_loop_result<typename traits::loop_ep,
-                                                 typename traits::loop_r>(
-                            std::move(awaited));
-                    } else if constexpr (traits::flatten) {
-                        if (!awaited) co_return awaited.error_info();
-                        if constexpr (std::is_void_v<value_type>) {
-                            co_return result<value_type>{};
-                        } else {
-                            co_return std::move(awaited).value();
-                        }
-                    } else {
-                        co_return std::move(awaited);
-                    }
-                }
-            },
-            std::move(variant));
-    } else {
-        co_return error::invalid_state;
-    }
-}
+    : match_traits_of<
+          Visitor, awaited_return, async_endpoint<P, T, MaxFrame>,
+          offered<typename B::label,
+                  async_endpoint<typename B::cont, T, MaxFrame>>...> {};
 
 // --- co_loop ---------------------------------------------------
 
@@ -207,8 +89,12 @@ template <class Visitor>
 auto async_endpoint<P, T, MaxFrame>::co_match(Visitor&& visitor,
                                               cancellation_token token) && {
     detail::assert_offer_head<P>();
-    return detail::co_match_impl<P, T, MaxFrame>(
-        std::move(*this), std::forward<Visitor>(visitor), std::move(token));
+    using traits = detail::async_match_return<std::decay_t<Visitor>, P,
+                                              detail::head_t<P>, T,
+                                              MaxFrame>;
+    return detail::co_match_run<traits>(
+        std::move(*this).co_offer(std::move(token)),
+        std::forward<Visitor>(visitor));
 }
 
 // Drives an async loop body: body(endpoint) returns

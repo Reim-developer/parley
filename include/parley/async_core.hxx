@@ -14,6 +14,7 @@
 #include <parley/async_cancellation.hxx>
 #include <parley/async_task.hxx>
 #include <parley/framing.hxx>
+#include <parley/match_machinery.hxx>
 #include <parley/result.hxx>
 #if PARLEY_DETAIL_ASYNC_AVAILABLE
 
@@ -484,6 +485,71 @@ struct recv_awaitable : op_awaitable<Channel> {
                      std::move(this->st->payload));
     }
 };
+
+// Handler return-type policy for async match traits:
+// a handler may return task<U> or a plain U; the
+// traits see the awaited type U.
+struct awaited_return {
+    template <class V, class A>
+    using type = awaited_t<safe_invoke_result_t<V&, A&&>>;
+};
+
+// Async match dispatch: awaits the offer, checks the
+// traits, then visits the offered variant. Handler
+// returns are awaited when they are tasks and unified
+// like the synchronous match.
+template <class Traits, class OfferAwaitable, class Visitor>
+auto co_match_run(OfferAwaitable offer_awaitable, Visitor visitor)
+    -> task<result<typename Traits::value_type>> {
+    using value_type = typename Traits::value_type;
+    static_assert(Traits::all_invocable,
+                  "parley: offer handler missing: the visitor must be "
+                  "callable with every branch of this offer");
+    static_assert(!Traits::loop_conflict,
+                  "parley: loop outcome handlers disagree on the "
+                  "loop result type");
+    static_assert(Traits::uniform_return || Traits::loop_unified ||
+                      Traits::loop_conflict,
+                  "parley: offer handlers must all return the same "
+                  "type");
+    auto offered_r = co_await std::move(offer_awaitable);
+    if (!offered_r) co_return offered_r.error_info();
+    if constexpr (Traits::all_invocable &&
+                  (Traits::uniform_return || Traits::loop_unified) &&
+                  !Traits::loop_conflict && Traits::is_offer) {
+        auto variant = std::move(offered_r).value();
+        co_return co_await std::visit(
+            [&](auto&& alt) -> task<result<value_type>> {
+                if constexpr (std::is_void_v<typename Traits::return_type>) {
+                    co_await run_handler_void(visitor, std::move(alt));
+                    co_return result<value_type>{};
+                } else {
+                    auto u = visitor(std::move(alt));
+                    auto awaited = co_await await_or_value(
+                        std::move(u),
+                        is_task<std::decay_t<decltype(u)>>{});
+                    if constexpr (Traits::loop_unified) {
+                        co_return to_loop_result<typename Traits::loop_ep,
+                                                 typename Traits::loop_r>(
+                            std::move(awaited));
+                    } else if constexpr (Traits::flatten) {
+                        if (!awaited) co_return awaited.error_info();
+                        if constexpr (std::is_void_v<value_type>) {
+                            co_return result<value_type>{};
+                        } else {
+                            co_return std::move(awaited).value();
+                        }
+                    } else {
+                        co_return std::move(awaited);
+                    }
+                }
+            },
+            std::move(variant));
+    } else {
+        co_return error::invalid_state;
+    }
+}
+
 }  // namespace detail
 
 }  // namespace parley
