@@ -85,9 +85,16 @@
 //
 // parley::task<T> is a minimal lazy coroutine type
 // provided for tests and examples. parley awaitables
-// are plain standard awaitables and work inside any
-// runtime's coroutine type (for example asio::awaitable)
-// without parley::task.
+// are plain standard awaitables and work inside
+// coroutine types whose promise does not restrict
+// co_await through await_transform, without
+// parley::task. asio::awaitable restricts co_await to
+// Asio async operations, so Asio integration is at the
+// transport seam (see examples/async_asio_ping_pong.cxx).
+//
+// parley::co_flow and parley::co_mp_flow write
+// sequential operations as one chain expression; see
+// async_flow.hxx.
 
 #include <parley/async_task.hxx>
 #include <parley/async_cancellation.hxx>

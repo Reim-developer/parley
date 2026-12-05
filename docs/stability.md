@@ -48,6 +48,13 @@ only when both peers decode the extended form.
   completion, optional `abort()`), the cancellation
   semantics, and the lifetime contract in
   `docs/api.md` are part of the compatibility surface.
+- The flow chains (`flow`, `mp_flow`, `co_flow`,
+  `co_mp_flow`) and the `result` combinators
+  (`and_then`, `transform`, `or_else`, `map_error`)
+  are part of the public API surface.
+- The Asio example is example code only: the library
+  has no Asio dependency, and the example builds only
+  when `PARLEY_BUILD_ASIO_EXAMPLE` is enabled.
 - `error` enumerators are append-only: new values are
   added at the end and existing values are never
   renumbered. `error::cancelled` was added in 0.3.0.

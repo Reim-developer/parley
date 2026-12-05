@@ -83,7 +83,9 @@ Complete programs are in `examples/`: `ping_pong`,
 `auth_query`, `file_transfer`, `order_protocol`,
 `flow_tour`, the multiparty examples `mp_auth_log`,
 `mp_trade`, `mp_two_phase`, and the C++20 async examples
-`async_ping_pong` and `async_file_transfer`.
+`async_ping_pong`, `async_file_transfer`, and
+`async_asio_ping_pong` (Asio TCP adapter; builds with
+`-DPARLEY_BUILD_ASIO_EXAMPLE=ON`).
 
 ## Concepts
 
@@ -147,7 +149,10 @@ an in-memory hub.
 **Async (C++20).** `async_endpoint<P, T>` mirrors the
 synchronous endpoint with operations as awaitables:
 `co_send`, `co_recv`, `co_select`, `co_offer`, and
-`co_match`, driven by `co_loop`/`co_body<R>`. parley
+`co_match`, driven by `co_loop`/`co_body<R>`.
+`co_flow` and `co_mp_flow` write sequential operations
+as one chain expression whose first failure
+short-circuits the rest. parley
 supplies no runtime: an async transport provides
 `async_send`/`async_recv` with exactly-once completions
 (and an optional `abort()`), so any executor or coroutine
@@ -160,9 +165,10 @@ synchronous endpoints, so async and synchronous peers
 interoperate.
 
 ```cpp
-auto sent = co_await std::move(ep).co_send(Ping{1});
-if (!sent) { /* sent.error() */ }
-auto got = co_await std::move(sent).value().co_recv();
+auto got = co_await parley::co_flow(std::move(ep))
+               .send(Ping{1})
+               .recv();
+if (!got) { /* got.error() */ }
 ```
 
 **Codec.** `parley::codec<T>` converts messages to and
@@ -219,6 +225,8 @@ does not compile.
 | `async_endpoint::co_match(visitor)` | operation | Async `offer` with exhaustive handler checking |
 | `co_loop(ep, body)` | function | Async loop driver |
 | `co_body<R>(lambda)` | function | Async loop body wrapper |
+| `co_flow(ep[, token])` | function | Async chain over a binary endpoint |
+| `co_mp_flow(ep[, token])` | function | Async chain over a multiparty endpoint |
 | `async_mp_endpoint<G, Role>` | class | Async multiparty endpoint (C++20) |
 | `make_async_mp_session<G>()` | function | One async endpoint per role over a hub |
 | `async_memory_transport` | class | In-memory async transport |

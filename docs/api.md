@@ -234,7 +234,14 @@ endpoint operations are `[[nodiscard]]`.
   `U`. Errors propagate with their context.
 - `transform(f) &&`: on success, wraps `f(value)` in a
   result.
-- `result<void>` has nullary forms of both.
+- `or_else(f) &&`: on failure, applies `f` to the
+  `error_info`; `f` returns a result of the same type,
+  which becomes the result (recovery or a replacement
+  failure). On success `f` is not called.
+- `map_error(f) &&`: on failure, replaces the
+  `error_info` with `f(error_info)` and keeps the
+  failure. On success `f` is not called.
+- `result<void>` has nullary forms of all four.
 
 `parley::error` values:
 
@@ -617,6 +624,64 @@ returns `task<result<R>>`. `co_body<R>(lambda)` wraps a
 coroutine lambda returning a loop-shaped `task<U>` and
 converts its result, as `body<R>` does synchronously.
 
+### Flow chains
+
+`parley::co_flow(ep)` starts a chain of async
+operations written as one expression. Each step awaits
+the previous step's result and runs its operation only
+on success: the first failure short-circuits the chain
+and later steps do not touch the transport. The chain
+is awaitable; awaiting it yields the last step's
+result. `parley::co_flow(ep, token)` applies one
+cancellation token to every step.
+
+```cpp
+auto pong = co_await parley::co_flow(std::move(ep))
+                .select(More{})
+                .send(Ping{i})
+                .recv();
+if (!pong) { /* pong.error() */ }
+ep = std::move(pong).value().next;
+```
+
+| Step | Awaited result |
+|---|---|
+| `send(msg)` | chain; awaiting yields `result<async_endpoint<Next, T, MaxFrame>>` |
+| `select(Label{})` / `select<Label>()` | chain in the branch state |
+| `recv()` | terminal: `task<result<received<Msg, NextEP>>>` |
+| `offer()` | terminal: `task<result<std::variant<offered<...>>>>` |
+| `match(visitor)` / `match(handlers...)` | terminal: `task<result<Value>>`, as `co_match` |
+| `recv_then(fn)` | chain; `fn(received)` returns `result<EP>`, `task<result<EP>>`, or a chain |
+
+Terminal steps return the operation's task; `match` is
+terminal because it yields a unified value rather than
+an endpoint. A chain ending in `send` or `select` is
+awaited directly, and a chain may be stored and
+awaited later. Chains compose with `co_loop` bodies:
+a body returns `again(...)` or `done(...)` from the
+awaited chain result as from a raw operation.
+
+Endpoint consumption, cancellation, and compile-time
+diagnostics are identical to the raw operations: a
+step at the wrong protocol head, with the wrong
+message type, or with an unknown label fails to
+compile with the operation's diagnostic. The message
+argument of `send` is stored by decayed value in the
+step until it runs.
+
+Each step is a coroutine frame awaiting the previous
+step, in addition to the operation state the raw
+operations allocate. Chains trade one frame per step
+for the sequential syntax; the raw operations remain
+available where allocation matters.
+
+`parley::co_mp_flow(ep[, token])` is the multiparty
+chain, with `send_to(Role{}, msg)` / `send_to<To>(msg)`,
+`recv_from(Role{})` / `recv_from<From>()`,
+`recv_then(Role{}, fn)`, `select(Label{})` /
+`select<Label>()`, `offer()`, and `match`, under the
+same semantics.
+
 ### Cancellation
 
 `cancellation_source` cancels its `cancellation_token`s.
@@ -665,8 +730,14 @@ operations or by other threads — `sync_wait` pumps
 nothing.
 
 parley awaitables are plain standard awaitables and
-work inside any runtime's coroutine type (for example
-`asio::awaitable`) without `parley::task`.
+work inside coroutine types whose promise does not
+restrict `co_await` through `await_transform`, without
+`parley::task`. `asio::awaitable` restricts `co_await`
+to Asio async operations and other `asio::awaitable`
+values, so Asio integration is at the transport seam:
+the endpoint coroutines are `parley::task`, started
+from Asio completion handlers, and Asio drives the
+transport completions.
 
 ### In-memory async transports
 
@@ -685,6 +756,26 @@ first, then the endpoint for `P`:
 ```cpp
 auto [server, client] = parley::async_memory_pair<proto>();
 ```
+
+### Asio adapter
+
+`examples/async_asio_ping_pong.cxx` runs a protocol
+over loopback TCP with standalone Asio. The transport
+wraps an `asio::ip::tcp::socket`:
+
+| parley operation | Asio mapping |
+|---|---|
+| `async_send(data, size, done)` | `asio::async_write`; the handler calls `done(!ec)` |
+| `async_recv(data, size, done)` | `socket.async_read_some`; the handler calls `done({bytes, n})`, `done({closed, 0})` on `asio::error::eof`, `done({error, 0})` otherwise |
+| `abort()` | `socket.cancel()` |
+
+The endpoint coroutines are `parley::task`, started
+from the accept/connect completion handlers;
+`io_context::run()` drives every completion. The
+example builds only with
+`-DPARLEY_BUILD_ASIO_EXAMPLE=ON`, which fetches
+standalone Asio 1.32.0; the library has no Asio
+dependency.
 
 ### Multiparty async endpoints
 
