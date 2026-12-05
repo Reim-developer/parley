@@ -7,7 +7,8 @@ compile-time errors.
 ## Requirements
 
 - C++17 or later. C++20 concepts are used where available
-  as an enhancement layer; no feature requires them.
+  as an enhancement layer; no feature requires them. The
+  async (coroutine) layer requires C++20.
 - CMake 3.16 or later for the CMake package. The headers
   under `include/parley/` may also be used directly.
 
@@ -80,8 +81,9 @@ error: static assertion failed: parley: protocol expects recv here, not send
 
 Complete programs are in `examples/`: `ping_pong`,
 `auth_query`, `file_transfer`, `order_protocol`,
-`flow_tour`, and the multiparty examples `mp_auth_log`,
-`mp_trade`, `mp_two_phase`.
+`flow_tour`, the multiparty examples `mp_auth_log`,
+`mp_trade`, `mp_two_phase`, and the C++20 async examples
+`async_ping_pong` and `async_file_transfer`.
 
 ## Concepts
 
@@ -142,6 +144,27 @@ projection over a role-addressed transport;
 `make_mp_session<G>()` returns one endpoint per role over
 an in-memory hub.
 
+**Async (C++20).** `async_endpoint<P, T>` mirrors the
+synchronous endpoint with operations as awaitables:
+`co_send`, `co_recv`, `co_select`, `co_offer`, and
+`co_match`, driven by `co_loop`/`co_body<R>`. parley
+supplies no runtime: an async transport provides
+`async_send`/`async_recv` with exactly-once completions
+(and an optional `abort()`), so any executor or coroutine
+runtime can drive the operations. Operations accept a
+`cancellation_token`; cancellation fails the operation
+with `error::cancelled`. `async_mp_endpoint<G, Role>`
+is the multiparty form over `async_send_to`/
+`async_recv_from`. Framing is identical to the
+synchronous endpoints, so async and synchronous peers
+interoperate.
+
+```cpp
+auto sent = co_await std::move(ep).co_send(Ping{1});
+if (!sent) { /* sent.error() */ }
+auto got = co_await std::move(sent).value().co_recv();
+```
+
 **Codec.** `parley::codec<T>` converts messages to and
 from bytes. Built-in codecs cover arithmetic types (except
 `long double`), `std::string`, `std::vector<T>`,
@@ -190,6 +213,19 @@ does not compile.
 | `mp_endpoint::recv_from(From{})` | operation | Receive from role `From` |
 | `make_mp_session<G>()` | function | One endpoint per role over a hub |
 | `mp_memory_hub` | class | In-memory multiparty transport |
+| `async_endpoint<P, T>` | class | Async endpoint (C++20); operations are awaitables |
+| `async_endpoint::co_send(msg)` | operation | Awaits `result<async_endpoint<Next>>` |
+| `async_endpoint::co_recv()` | operation | Awaits `result<received<Msg, async_endpoint<Next>>>` |
+| `async_endpoint::co_match(visitor)` | operation | Async `offer` with exhaustive handler checking |
+| `co_loop(ep, body)` | function | Async loop driver |
+| `co_body<R>(lambda)` | function | Async loop body wrapper |
+| `async_mp_endpoint<G, Role>` | class | Async multiparty endpoint (C++20) |
+| `make_async_mp_session<G>()` | function | One async endpoint per role over a hub |
+| `async_memory_transport` | class | In-memory async transport |
+| `async_memory_pair<P>()` | function | Connected async endpoint pair |
+| `cancellation_source` / `cancellation_token` | class | Per-operation cancellation |
+| `task<T>` | class | Minimal lazy coroutine type |
+| `sync_wait(task)` | function | Blocks until the task completes |
 | `struct_codec<T, &T::field...>` | codec | Codec derived from member pointers |
 | `result<T>` | class | Value or `parley::error` |
 | `error` | enum | Runtime error codes |
