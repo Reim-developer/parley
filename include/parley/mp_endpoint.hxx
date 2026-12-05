@@ -60,11 +60,6 @@ struct type_tag {
     using type = T;
 };
 
-template <class T0, class... Rest>
-struct first_of {
-    using type = T0;
-};
-
 template <class List>
 struct first_role;
 
@@ -219,6 +214,24 @@ constexpr void assert_loffer_head() {
                   "here");
 }
 
+// Offer alternatives for multiparty endpoints: the
+// branch label and the endpoint continued as that
+// branch.
+template <class G, class Role, class Transport, std::size_t MaxFrame>
+struct mp_offer_alt {
+    template <class B>
+    using type = mp_offered<
+        typename B::label,
+        mp_endpoint<G, Role, Transport, MaxFrame, typename B::cont>>;
+
+    template <class B>
+    static type<B> make(mp_endpoint_state<Transport>&& state) {
+        return type<B>{mp_endpoint<G, Role, Transport, MaxFrame,
+                                   typename B::cont>::adopt(
+            std::move(state))};
+    }
+};
+
 // Offer variant construction.
 template <class Head, class G, class Role, class Transport,
           std::size_t MaxFrame>
@@ -229,46 +242,12 @@ struct mp_offer_variant {
 
 template <class From, class... B, class G, class Role, class Transport,
           std::size_t MaxFrame>
-struct mp_offer_variant<loffer<From, B...>, G, Role, Transport, MaxFrame> {
-    using type = std::variant<mp_offered<
-        typename B::label,
-        mp_endpoint<G, Role, Transport, MaxFrame, typename B::cont>>...>;
-};
+struct mp_offer_variant<loffer<From, B...>, G, Role, Transport, MaxFrame>
+    : offer_variant_of<mp_offer_alt<G, Role, Transport, MaxFrame>, B...> {};
 
 template <class P, class G, class Role, class Transport, std::size_t MaxFrame>
 using mp_offer_variant_t =
     typename mp_offer_variant<lhead_t<P>, G, Role, Transport, MaxFrame>::type;
-
-template <class Variant, class G, class Role, class Transport,
-          std::size_t MaxFrame, class... B>
-struct mp_offer_maker;
-
-template <class Variant, class G, class Role, class Transport,
-          std::size_t MaxFrame, class B0, class... Rest>
-struct mp_offer_maker<Variant, G, Role, Transport, MaxFrame, B0, Rest...> {
-    static Variant make(std::size_t index,
-                        mp_endpoint_state<Transport>&& state) {
-        if (index == 0) {
-            return Variant{mp_offered<
-                typename B0::label,
-                mp_endpoint<G, Role, Transport, MaxFrame,
-                            typename B0::cont>>{
-                mp_endpoint<G, Role, Transport, MaxFrame,
-                            typename B0::cont>::adopt(std::move(state))}};
-        }
-        return mp_offer_maker<Variant, G, Role, Transport, MaxFrame,
-                              Rest...>::make(index - 1, std::move(state));
-    }
-};
-
-template <class Variant, class G, class Role, class Transport,
-          std::size_t MaxFrame>
-struct mp_offer_maker<Variant, G, Role, Transport, MaxFrame> {
-    static Variant make(std::size_t, mp_endpoint_state<Transport>&&) {
-        // Unreachable: offer() validates the index first.
-        std::abort();
-    }
-};
 
 template <class Head, class G, class Role, class Transport,
           std::size_t MaxFrame>
@@ -287,7 +266,8 @@ struct make_mp_offered<loffer<From, B...>, G, Role, Transport, MaxFrame> {
         mp_offer_variant_t<loffer<From, B...>, G, Role, Transport, MaxFrame>;
     static variant_type make(std::size_t index,
                              mp_endpoint_state<Transport>&& state) {
-        return mp_offer_maker<variant_type, G, Role, Transport, MaxFrame,
+        return offer_maker_of<mp_offer_alt<G, Role, Transport, MaxFrame>,
+                              variant_type, mp_endpoint_state<Transport>,
                               B...>::make(index, std::move(state));
     }
 };

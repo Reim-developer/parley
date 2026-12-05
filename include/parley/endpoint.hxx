@@ -43,6 +43,7 @@
 #include <parley/outcome.hxx>
 #include <parley/result.hxx>
 #include <parley/framing.hxx>
+#include <parley/match_machinery.hxx>
 
 namespace parley {
 
@@ -195,6 +196,26 @@ constexpr void assert_offer_head() {
                   "parley: protocol has ended; offer is not allowed here");
 }
 
+// Shared per-session runtime state (defined with the
+// runtime core below); declared here for the offer maker.
+template <class Transport>
+struct endpoint_state;
+
+// Offer alternatives for binary endpoints: the branch
+// label and the endpoint continued as that branch.
+template <class Transport, std::size_t MaxFrame>
+struct endpoint_offer_alt {
+    template <class B>
+    using type = offered<typename B::label,
+                         endpoint<typename B::cont, Transport, MaxFrame>>;
+
+    template <class B>
+    static type<B> make(endpoint_state<Transport>&& state) {
+        return type<B>{endpoint<typename B::cont, Transport,
+                                MaxFrame>::adopt(std::move(state))};
+    }
+};
+
 // Variant of offered<...> alternatives for an offer head.
 // The primary template is a harmless fallback so that the
 // offer-head static_assert fires before any type error.
@@ -204,47 +225,12 @@ struct offer_variant {
 };
 
 template <class... B, class Transport, std::size_t MaxFrame>
-struct offer_variant<offer<B...>, Transport, MaxFrame> {
-    using type = std::variant<offered<
-        typename B::label, endpoint<typename B::cont, Transport, MaxFrame>>...>;
-};
+struct offer_variant<offer<B...>, Transport, MaxFrame>
+    : offer_variant_of<endpoint_offer_alt<Transport, MaxFrame>, B...> {};
 
 template <class Head, class Transport, std::size_t MaxFrame>
 using offer_variant_t =
     typename offer_variant<Head, Transport, MaxFrame>::type;
-
-// Shared per-session runtime state (defined with the
-// runtime core below); declared here for the offer maker.
-template <class Transport>
-struct endpoint_state;
-
-template <class Variant, class Transport, std::size_t MaxFrame, class... B>
-struct offer_maker;
-
-template <class Variant, class Transport, std::size_t MaxFrame, class B0,
-          class... Rest>
-struct offer_maker<Variant, Transport, MaxFrame, B0, Rest...> {
-    static Variant make(std::size_t index,
-                        endpoint_state<Transport>&& state) {
-        if (index == 0) {
-            return Variant{offered<typename B0::label,
-                                   endpoint<typename B0::cont, Transport,
-                                            MaxFrame>>{
-                endpoint<typename B0::cont, Transport, MaxFrame>::adopt(
-                    std::move(state))}};
-        }
-        return offer_maker<Variant, Transport, MaxFrame, Rest...>::make(
-            index - 1, std::move(state));
-    }
-};
-
-template <class Variant, class Transport, std::size_t MaxFrame>
-struct offer_maker<Variant, Transport, MaxFrame> {
-    static Variant make(std::size_t, endpoint_state<Transport>&&) {
-        // Unreachable: offer() validates the index first.
-        std::abort();
-    }
-};
 
 template <class Head, class Transport, std::size_t MaxFrame>
 struct make_offered {
@@ -260,8 +246,9 @@ struct make_offered<offer<B...>, Transport, MaxFrame> {
     using variant_type = offer_variant_t<offer<B...>, Transport, MaxFrame>;
     static variant_type make(std::size_t index,
                              endpoint_state<Transport>&& state) {
-        return offer_maker<variant_type, Transport, MaxFrame, B...>::make(
-            index, std::move(state));
+        return offer_maker_of<endpoint_offer_alt<Transport, MaxFrame>,
+                              variant_type, endpoint_state<Transport>,
+                              B...>::make(index, std::move(state));
     }
 };
 
