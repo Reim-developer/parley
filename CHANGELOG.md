@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.3.0
+
+Coroutine async layer (C++20). No breaking changes; the
+core library remains C++17.
+
+Added:
+
+- `parley/async.hxx`: `async_endpoint<P, T>` with
+  awaitable operations `co_send`, `co_recv`, `co_select`,
+  `co_offer`, and `co_match` (handlers may return
+  `task<U>` or plain values; loop-outcome unification as
+  in `match`), plus `co_loop`/`co_body<R>` loop drivers.
+  Diagnostics, consumption semantics, framing, and error
+  context mirror the synchronous endpoint; async and
+  synchronous peers interoperate on the wire.
+- Runtime-agnostic async transport contract:
+  `async_send`/`async_recv` with exactly-once completions
+  on any thread (inline completion included), partial
+  reads looped by parley, optional `abort()` for
+  cancellation. Multiparty form: `async_send_to`/
+  `async_recv_from`.
+- `async_mp_endpoint<G, Role, T>` with `co_send_to`,
+  `co_recv_from`, `co_select`, `co_offer`, `co_match`;
+  selections are sent to every recipient role.
+- Cancellation: `cancellation_source`/`cancellation_token`
+  passed per operation. Cancellation fails the operation
+  with the new `error::cancelled` (appended to the error
+  enum; existing values unchanged) and consumes the
+  endpoint. `cancel()` is thread-safe.
+- `parley::task<T>` (minimal lazy coroutine type) and
+  `sync_wait`. parley awaitables are plain standard
+  awaitables and work inside other runtimes' coroutine
+  types.
+- In-memory async transports: `async_memory_transport`
+  with `async_memory_pair<P>()`, and
+  `async_mp_memory_hub`/`async_mp_channel` with
+  `make_async_mp_session<G>()` (inline completions).
+- C++20 gating: the umbrella header includes the async
+  header when coroutines are available; including it
+  under C++17 is a compile-time error naming the
+  requirement. CMake builds async tests and examples
+  only at C++20 or later.
+- Examples: `async_ping_pong`, `async_file_transfer`
+  (the latter defines an executor and queued pipe
+  transport showing the adapter pattern).
+
 ## 0.2.0
 
 Multiparty sessions, a wider codec set, and a hardened

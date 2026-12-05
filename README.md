@@ -20,7 +20,7 @@ FetchContent:
 include(FetchContent)
 FetchContent_Declare(parley
     GIT_REPOSITORY https://github.com/Reim-developer/parley
-    GIT_TAG v0.2.0)
+    GIT_TAG v0.3.0)
 FetchContent_MakeAvailable(parley)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
@@ -28,12 +28,12 @@ target_link_libraries(your_target PRIVATE parley::parley)
 Installed package:
 
 ```cmake
-find_package(parley 0.2 REQUIRED)
+find_package(parley 0.3 REQUIRED)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
 
 The package config uses SameMinorVersion compatibility:
-`find_package(parley 0.2)` accepts 0.2.x and rejects 0.3.
+`find_package(parley 0.3)` accepts 0.3.x and rejects 0.4.
 
 ## Quick start
 

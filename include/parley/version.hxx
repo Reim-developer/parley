@@ -4,9 +4,9 @@
 // version; PARLEY_VERSION is the same version as a string.
 
 #define PARLEY_VERSION_MAJOR 0
-#define PARLEY_VERSION_MINOR 2
+#define PARLEY_VERSION_MINOR 3
 #define PARLEY_VERSION_PATCH 0
-#define PARLEY_VERSION "0.2.0"
+#define PARLEY_VERSION "0.3.0"
 
 namespace parley {
 
