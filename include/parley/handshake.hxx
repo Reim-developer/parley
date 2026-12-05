@@ -201,7 +201,8 @@ constexpr error_info mismatch_info(const hello& peer) {
 }
 
 template <class Transport>
-result<hello> exchange_hello(Transport& transport, const hello& mine) {
+result<std::array<std::uint8_t, hello_size>> exchange_hello(
+    Transport& transport, const hello& mine) {
     const auto bytes = encode_hello(mine);
     const auto sent = write_all(transport, bytes.data(), bytes.size());
     if (!sent) return sent.error_info();
@@ -221,12 +222,16 @@ result<hello> exchange_hello(Transport& transport, const hello& mine) {
         }
         return info;
     }
-    if (!hello_magic_ok(in.data())) {
-        return error_info{error::protocol_mismatch, 0,
-                          static_cast<std::uint32_t>(load_le64(in.data() + 6) &
-                                                     0xffffffffu)};
-    }
-    return decode_hello(in.data());
+    return in;
+}
+
+template <class Q, class Pred>
+result<hello> check_peer_hello(
+    const std::array<std::uint8_t, hello_size>& in) {
+    const hello peer = decode_hello(in.data());
+    if (!hello_magic_ok(in.data())) return mismatch_info<Q>(peer);
+    if (!accepts_hello<Q, Pred>(peer)) return mismatch_info<Q>(peer);
+    return peer;
 }
 
 }  // namespace detail
@@ -243,11 +248,10 @@ result<endpoint<P, std::decay_t<Transport>, MaxFrame>> handshake(
     detail::check_predecessor<P>();
     using transport_type = std::decay_t<Transport>;
     transport_type t = std::forward<Transport>(transport);
-    auto peer = detail::exchange_hello(t, detail::hello_for<P>());
+    auto in = detail::exchange_hello(t, detail::hello_for<P>());
+    if (!in) return in.error_info();
+    auto peer = detail::check_peer_hello<P, predecessor_t<P>>(in.value());
     if (!peer) return peer.error_info();
-    if (!detail::accepts_hello<P, predecessor_t<P>>(peer.value())) {
-        return detail::mismatch_info<P>(peer.value());
-    }
     return endpoint<P, transport_type, MaxFrame>(std::move(t));
 }
 
@@ -267,11 +271,10 @@ result<endpoint<Q, std::decay_t<Transport>, MaxFrame>> handshake_as(
     mine.version = protocol_version_v<Q>;
     mine.fingerprint = protocol_fingerprint_v<Q>;
     mine.compat = protocol_fingerprint_v<P>;
-    auto peer = detail::exchange_hello(t, mine);
+    auto in = detail::exchange_hello(t, mine);
+    if (!in) return in.error_info();
+    auto peer = detail::check_peer_hello<Q, void>(in.value());
     if (!peer) return peer.error_info();
-    if (!detail::accepts_hello<Q, void>(peer.value())) {
-        return detail::mismatch_info<Q>(peer.value());
-    }
     return endpoint<Q, transport_type, MaxFrame>(std::move(t));
 }
 

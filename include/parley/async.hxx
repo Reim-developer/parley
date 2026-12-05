@@ -100,6 +100,7 @@
 #include <parley/async_cancellation.hxx>
 #include <parley/async_core.hxx>
 #include <parley/async_endpoint.hxx>
+#include <parley/async_handshake.hxx>
 #include <parley/async_flow.hxx>
 #include <parley/async_loop.hxx>
 #include <parley/async_mp_endpoint.hxx>

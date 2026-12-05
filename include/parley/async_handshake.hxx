@@ -1,0 +1,301 @@
+#pragma once
+
+// Async version handshake (C++20).
+//
+// co_handshake<P>(transport, token) is the async form of
+// handshake<P>: it exchanges the 22-byte hello over an
+// async transport and returns an async_endpoint<P> on
+// success. co_handshake_as<P, Q> is the async form of
+// handshake_as. The hello format, acceptance rule, and
+// error mapping match the synchronous handshake, with
+// two differences: would_block never surfaces (the async
+// transport contract has no would_block completion), and
+// cancellation through the token finishes the handshake
+// with error::cancelled and aborts the channel.
+//
+// The exchange runs through one operation state with the
+// same exactly-once completion discipline as endpoint
+// operations: a send driver for the outgoing hello, then
+// a receive loop accumulating the incoming hello.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+#include <parley/async_core.hxx>
+#include <parley/async_endpoint.hxx>
+#include <parley/handshake.hxx>
+#include <parley/result.hxx>
+
+#if PARLEY_DETAIL_ASYNC_AVAILABLE
+
+namespace parley {
+
+namespace detail {
+
+template <class Channel>
+struct hello_op_state
+    : std::enable_shared_from_this<hello_op_state<Channel>> {
+    Channel channel;
+    std::array<std::uint8_t, hello_size> out;
+    std::array<std::uint8_t, hello_size> in{};
+    std::size_t got = 0;
+    bool sent = false;
+
+    std::coroutine_handle<> handle{};
+    error_info err{error::ok, 0, 0};
+
+    std::atomic<bool> finished{false};
+    std::atomic<int> phase{0};
+    std::atomic<bool> alive{true};
+    std::atomic<bool> cancelled{false};
+
+    std::atomic<bool> driving{false};
+    std::atomic<bool> has_outcome{false};
+    bool send_ok = false;
+    recv_outcome recv_oc{recv_status::error, 0};
+    std::size_t requested = 0;
+
+    hello_op_state(Channel ch, const hello& mine)
+        : channel(std::move(ch)), out(encode_hello(mine)) {}
+
+    void finish(error_info e) {
+        bool expected = false;
+        if (!finished.compare_exchange_strong(
+                expected, true, std::memory_order_acq_rel)) {
+            return;
+        }
+        err = e;
+        int p = 0;
+        if (phase.compare_exchange_strong(p, 2,
+                                          std::memory_order_acq_rel)) {
+            return;
+        }
+        if (p == 1 && alive.load(std::memory_order_acquire)) {
+            handle.resume();
+        }
+    }
+
+    void finish(error e) { finish(error_info{e, 0, 0}); }
+
+    void cancel() {
+        cancelled.store(true, std::memory_order_release);
+        finish(error::cancelled);
+        channel.abort();
+    }
+
+    void kick() { drive(); }
+
+    void on_send_outcome(bool ok) {
+        send_ok = ok;
+        has_outcome.store(true, std::memory_order_seq_cst);
+        drive();
+    }
+
+    void on_recv_outcome(recv_outcome o) {
+        recv_oc = o;
+        has_outcome.store(true, std::memory_order_seq_cst);
+        drive();
+    }
+
+    // Consumes the recorded outcome. Returns false when
+    // the operation finished.
+    bool process_outcome() {
+        if (!sent) {
+            if (!send_ok) {
+                finish(error::transport_error);
+                return false;
+            }
+            sent = true;
+            return true;
+        }
+        const recv_outcome o = recv_oc;
+        switch (o.status) {
+            case recv_status::bytes: {
+                if (!valid_byte_count(o.bytes, requested)) {
+                    finish(error::transport_error);
+                    return false;
+                }
+                got += o.bytes;
+                if (got == hello_size) {
+                    finish(error::ok);
+                    return false;
+                }
+                return true;
+            }
+            case recv_status::closed:
+                if (got == 0) {
+                    finish(error::peer_closed);
+                } else {
+                    finish(error_info{
+                        error::truncated_frame,
+                        static_cast<std::uint32_t>(hello_size),
+                        static_cast<std::uint32_t>(got)});
+                }
+                return false;
+            case recv_status::would_block:
+            case recv_status::error:
+                finish(error::transport_error);
+                return false;
+        }
+        finish(error::transport_error);
+        return false;
+    }
+
+    void drive() {
+        bool expected = false;
+        if (!driving.compare_exchange_strong(
+                expected, true, std::memory_order_seq_cst)) {
+            return;
+        }
+        while (true) {
+            if (finished.load(std::memory_order_seq_cst)) break;
+            if (has_outcome.load(std::memory_order_seq_cst)) {
+                has_outcome.store(false, std::memory_order_seq_cst);
+                if (!process_outcome()) break;
+                continue;
+            }
+            auto self = this->shared_from_this();
+            if (!sent) {
+                channel.send(0, out.data(), out.size(),
+                             [self](bool ok) { self->on_send_outcome(ok); });
+            } else {
+                requested = hello_size - got;
+                channel.recv(0, in.data() + got, requested,
+                             [self](recv_outcome o) {
+                                 self->on_recv_outcome(o);
+                             });
+            }
+            if (!has_outcome.load(std::memory_order_seq_cst)) break;
+        }
+        driving.store(false, std::memory_order_seq_cst);
+        if (has_outcome.load(std::memory_order_seq_cst) &&
+            !finished.load(std::memory_order_seq_cst)) {
+            drive();
+        }
+    }
+};
+
+template <class Channel, class Build>
+struct hello_awaitable {
+    std::shared_ptr<hello_op_state<Channel>> st;
+    cancellation_token token;
+    cancellation_registration registration;
+    Build build;
+
+    hello_awaitable(std::shared_ptr<hello_op_state<Channel>> state,
+                    cancellation_token tok, Build b)
+        : st(std::move(state)), token(std::move(tok)), build(std::move(b)) {}
+
+    hello_awaitable(const hello_awaitable&) = delete;
+    hello_awaitable& operator=(const hello_awaitable&) = delete;
+
+    hello_awaitable(hello_awaitable&& other) noexcept
+        : st(std::move(other.st)),
+          token(std::move(other.token)),
+          registration(std::move(other.registration)),
+          build(std::move(other.build)) {}
+
+    hello_awaitable& operator=(hello_awaitable&& other) noexcept {
+        if (this != &other) {
+            if (st) st->alive.store(false, std::memory_order_release);
+            st = std::move(other.st);
+            token = std::move(other.token);
+            registration = std::move(other.registration);
+            build = std::move(other.build);
+        }
+        return *this;
+    }
+
+    ~hello_awaitable() {
+        if (st) st->alive.store(false, std::memory_order_release);
+    }
+
+    bool await_ready() const noexcept {
+        return st->finished.load(std::memory_order_acquire);
+    }
+
+    bool await_suspend(std::coroutine_handle<> h) {
+        st->handle = h;
+        if (token.cancelled()) {
+            st->finish(error::cancelled);
+            return false;
+        }
+        registration = cancellation_registration(
+            token, [state = st] { state->cancel(); });
+        st->kick();
+        int p = 0;
+        return st->phase.compare_exchange_strong(
+            p, 1, std::memory_order_acq_rel);
+    }
+
+    auto await_resume() {
+        using result_type = decltype(build(std::move(st->channel), st->in));
+        if (st->err.code != error::ok) return result_type(st->err);
+        return build(std::move(st->channel), st->in);
+    }
+};
+
+template <class P, class Pred, class T, std::size_t MaxFrame>
+struct handshake_builder {
+    result<async_endpoint<P, T, MaxFrame>> operator()(
+        binary_channel<T>&& channel,
+        const std::array<std::uint8_t, hello_size>& in) const {
+        auto peer = check_peer_hello<P, Pred>(in);
+        if (!peer) return peer.error_info();
+        return async_endpoint<P, T, MaxFrame>::adopt(std::move(channel));
+    }
+};
+
+}  // namespace detail
+
+template <class P, std::size_t MaxFrame = default_max_frame, class T>
+task<result<async_endpoint<P, std::decay_t<T>, MaxFrame>>> co_handshake(
+    T&& transport, cancellation_token token = {}) {
+    static_assert(detail::is_protocol_v<P>,
+                  "parley: co_handshake<P> requires a protocol type");
+    static_assert(detail::vars_bound_v<P>,
+                  "parley: protocol has an unbound var; every var<L> "
+                  "must appear inside a rec<L, ...>");
+    detail::check_predecessor<P>();
+    using transport_type = std::decay_t<T>;
+    using channel_type = detail::binary_channel<transport_type>;
+    auto st = std::make_shared<detail::hello_op_state<channel_type>>(
+        channel_type{std::forward<T>(transport)}, detail::hello_for<P>());
+    co_return co_await detail::hello_awaitable<
+        channel_type,
+        detail::handshake_builder<P, predecessor_t<P>, transport_type,
+                                  MaxFrame>>{
+        std::move(st), std::move(token), {}};
+}
+
+template <class P, class Q, std::size_t MaxFrame = default_max_frame,
+          class T>
+task<result<async_endpoint<Q, std::decay_t<T>, MaxFrame>>> co_handshake_as(
+    T&& transport, cancellation_token token = {}) {
+    static_assert(detail::is_protocol_v<P> && detail::is_protocol_v<Q>,
+                  "parley: co_handshake_as<P, Q> requires protocol types");
+    static_assert(detail::vars_bound_v<Q>,
+                  "parley: protocol has an unbound var; every var<L> "
+                  "must appear inside a rec<L, ...>");
+    assert_subtype<P, Q>();
+    using transport_type = std::decay_t<T>;
+    using channel_type = detail::binary_channel<transport_type>;
+    detail::hello mine;
+    mine.version = protocol_version_v<Q>;
+    mine.fingerprint = protocol_fingerprint_v<Q>;
+    mine.compat = protocol_fingerprint_v<P>;
+    auto st = std::make_shared<detail::hello_op_state<channel_type>>(
+        channel_type{std::forward<T>(transport)}, mine);
+    co_return co_await detail::hello_awaitable<
+        channel_type,
+        detail::handshake_builder<Q, void, transport_type, MaxFrame>>{
+        std::move(st), std::move(token), {}};
+}
+
+}  // namespace parley
+
+#endif  // PARLEY_DETAIL_ASYNC_AVAILABLE
