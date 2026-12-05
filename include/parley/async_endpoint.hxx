@@ -27,49 +27,33 @@ class async_endpoint;
 
 namespace detail {
 
-// Offer variant construction for async endpoints,
-// mirroring the synchronous offer machinery.
+// Offer alternatives for async binary endpoints.
+template <class T, std::size_t MaxFrame>
+struct async_offer_alt {
+    template <class B>
+    using type = offered<typename B::label,
+                         async_endpoint<typename B::cont, T, MaxFrame>>;
+
+    template <class B>
+    static type<B> make(binary_channel<T>&& channel) {
+        return type<B>{async_endpoint<typename B::cont, T,
+                                      MaxFrame>::adopt(std::move(channel))};
+    }
+};
+
+// Offer variant construction for async endpoints.
 template <class Head, class T, std::size_t MaxFrame>
 struct async_offer_variant {
     using type = std::variant<std::monostate>;
 };
 
 template <class... B, class T, std::size_t MaxFrame>
-struct async_offer_variant<offer<B...>, T, MaxFrame> {
-    using type = std::variant<offered<
-        typename B::label, async_endpoint<typename B::cont, T, MaxFrame>>...>;
-};
+struct async_offer_variant<offer<B...>, T, MaxFrame>
+    : offer_variant_of<async_offer_alt<T, MaxFrame>, B...> {};
 
 template <class Head, class T, std::size_t MaxFrame>
 using async_offer_variant_t =
     typename async_offer_variant<Head, T, MaxFrame>::type;
-
-template <class Variant, class T, std::size_t MaxFrame, class... B>
-struct async_offer_maker;
-
-template <class Variant, class T, std::size_t MaxFrame, class B0,
-          class... Rest>
-struct async_offer_maker<Variant, T, MaxFrame, B0, Rest...> {
-    static Variant make(std::size_t index, binary_channel<T>&& channel) {
-        if (index == 0) {
-            return Variant{offered<typename B0::label,
-                                   async_endpoint<typename B0::cont, T,
-                                                  MaxFrame>>{
-                async_endpoint<typename B0::cont, T, MaxFrame>::adopt(
-                    std::move(channel))}};
-        }
-        return async_offer_maker<Variant, T, MaxFrame, Rest...>::make(
-            index - 1, std::move(channel));
-    }
-};
-
-template <class Variant, class T, std::size_t MaxFrame>
-struct async_offer_maker<Variant, T, MaxFrame> {
-    static Variant make(std::size_t, binary_channel<T>&&) {
-        // Unreachable: co_offer validates the index first.
-        std::abort();
-    }
-};
 
 template <class Head, class T, std::size_t MaxFrame>
 struct async_make_offered {
@@ -85,12 +69,14 @@ struct async_make_offered<offer<B...>, T, MaxFrame> {
     using variant_type = async_offer_variant_t<offer<B...>, T, MaxFrame>;
     static variant_type make(std::size_t index,
                              binary_channel<T>&& channel) {
-        return async_offer_maker<variant_type, T, MaxFrame, B...>::make(
+        return offer_maker_of<async_offer_alt<T, MaxFrame>, variant_type,
+                              binary_channel<T>, B...>::make(
             index, std::move(channel));
     }
 };
 
 }  // namespace detail
+
 // async_endpoint<P, T>: one side of a session, with
 // operations as awaitables. Consumption semantics,
 // diagnostics, and runtime-failure discipline mirror

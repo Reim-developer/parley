@@ -48,13 +48,6 @@ struct recipient_indices<Roles, roles<Rs...>> {
     }
 };
 
-// Offer variant construction for async multiparty
-// endpoints, mirroring the synchronous mp machinery.
-template <class Head, class G, class Role, class T, std::size_t MaxFrame>
-struct async_mp_offer_variant {
-    using type = std::variant<std::monostate>;
-};
-
 }  // namespace detail
 
 class async_mp_channel;
@@ -66,47 +59,37 @@ class async_mp_endpoint;
 
 namespace detail {
 
+// Offer alternatives for async multiparty endpoints.
+template <class G, class Role, class T, std::size_t MaxFrame>
+struct async_mp_offer_alt {
+    template <class B>
+    using type = mp_offered<
+        typename B::label,
+        async_mp_endpoint<G, Role, T, MaxFrame, typename B::cont>>;
+
+    template <class B>
+    static type<B> make(mp_channel_adapter<T>&& channel) {
+        return type<B>{async_mp_endpoint<G, Role, T, MaxFrame,
+                                         typename B::cont>::adopt(
+            std::move(channel))};
+    }
+};
+
+// Offer variant construction for async multiparty
+// endpoints.
+template <class Head, class G, class Role, class T, std::size_t MaxFrame>
+struct async_mp_offer_variant {
+    using type = std::variant<std::monostate>;
+};
+
 template <class From, class... B, class G, class Role, class T,
           std::size_t MaxFrame>
-struct async_mp_offer_variant<loffer<From, B...>, G, Role, T, MaxFrame> {
-    using type = std::variant<mp_offered<
-        typename B::label,
-        async_mp_endpoint<G, Role, T, MaxFrame, typename B::cont>>...>;
-};
+struct async_mp_offer_variant<loffer<From, B...>, G, Role, T, MaxFrame>
+    : offer_variant_of<async_mp_offer_alt<G, Role, T, MaxFrame>, B...> {};
 
 template <class P, class G, class Role, class T, std::size_t MaxFrame>
 using async_mp_offer_variant_t =
     typename async_mp_offer_variant<lhead_t<P>, G, Role, T, MaxFrame>::type;
-
-template <class Variant, class G, class Role, class T, std::size_t MaxFrame,
-          class... B>
-struct async_mp_offer_maker;
-
-template <class Variant, class G, class Role, class T, std::size_t MaxFrame,
-          class B0, class... Rest>
-struct async_mp_offer_maker<Variant, G, Role, T, MaxFrame, B0, Rest...> {
-    static Variant make(std::size_t index, mp_channel_adapter<T>&& channel) {
-        if (index == 0) {
-            return Variant{mp_offered<
-                typename B0::label,
-                async_mp_endpoint<G, Role, T, MaxFrame, typename B0::cont>>{
-                async_mp_endpoint<G, Role, T, MaxFrame,
-                                  typename B0::cont>::adopt(
-                    std::move(channel))}};
-        }
-        return async_mp_offer_maker<Variant, G, Role, T, MaxFrame,
-                                    Rest...>::make(index - 1,
-                                                   std::move(channel));
-    }
-};
-
-template <class Variant, class G, class Role, class T, std::size_t MaxFrame>
-struct async_mp_offer_maker<Variant, G, Role, T, MaxFrame> {
-    static Variant make(std::size_t, mp_channel_adapter<T>&&) {
-        // Unreachable: co_offer validates the index first.
-        std::abort();
-    }
-};
 
 template <class Head, class G, class Role, class T, std::size_t MaxFrame>
 struct async_make_mp_offered {
@@ -124,8 +107,9 @@ struct async_make_mp_offered<loffer<From, B...>, G, Role, T, MaxFrame> {
         async_mp_offer_variant_t<loffer<From, B...>, G, Role, T, MaxFrame>;
     static variant_type make(std::size_t index,
                              mp_channel_adapter<T>&& channel) {
-        return async_mp_offer_maker<variant_type, G, Role, T, MaxFrame,
-                                    B...>::make(index, std::move(channel));
+        return offer_maker_of<async_mp_offer_alt<G, Role, T, MaxFrame>,
+                              variant_type, mp_channel_adapter<T>,
+                              B...>::make(index, std::move(channel));
     }
 };
 
