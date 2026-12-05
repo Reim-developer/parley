@@ -1,0 +1,491 @@
+#pragma once
+
+// Async transport shape detection, channels, and the
+// shared operation state machine behind every async
+// operation. See async.hxx for the transport contract.
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <type_traits>
+#include <utility>
+#include <vector>
+#include <parley/async_cancellation.hxx>
+#include <parley/async_task.hxx>
+#include <parley/framing.hxx>
+#include <parley/result.hxx>
+#if PARLEY_DETAIL_ASYNC_AVAILABLE
+
+namespace parley {
+
+namespace detail {
+
+// --- async transport shape detection ------------------------
+//
+// Completion probes: a transport's async_send must be
+// callable with a completion invocable as void(bool),
+// async_recv with one invocable as void(recv_outcome).
+// The probes convert to std::function forms as well, so
+// transports taking std::function completions match.
+
+struct send_completion_probe {
+    void operator()(bool) const noexcept {}
+};
+
+struct recv_completion_probe {
+    void operator()(recv_outcome) const noexcept {}
+};
+
+template <class T, class = void>
+struct async_transport_shape : std::false_type {};
+
+template <class T>
+struct async_transport_shape<
+    T, std::void_t<decltype(std::declval<T&>().async_send(
+                       std::declval<const std::uint8_t*>(),
+                       std::declval<std::size_t>(),
+                       std::declval<send_completion_probe>())),
+                   decltype(std::declval<T&>().async_recv(
+                       std::declval<std::uint8_t*>(),
+                       std::declval<std::size_t>(),
+                       std::declval<recv_completion_probe>()))>>
+    : std::true_type {};
+
+template <class T>
+inline constexpr bool async_transport_shape_v =
+    async_transport_shape<T>::value;
+
+template <class T, class = void>
+struct async_mp_transport_shape : std::false_type {};
+
+template <class T>
+struct async_mp_transport_shape<
+    T, std::void_t<decltype(std::declval<T&>().async_send_to(
+                       std::declval<std::size_t>(),
+                       std::declval<const std::uint8_t*>(),
+                       std::declval<std::size_t>(),
+                       std::declval<send_completion_probe>())),
+                   decltype(std::declval<T&>().async_recv_from(
+                       std::declval<std::size_t>(),
+                       std::declval<std::uint8_t*>(),
+                       std::declval<std::size_t>(),
+                       std::declval<recv_completion_probe>()))>>
+    : std::true_type {};
+
+template <class T>
+inline constexpr bool async_mp_transport_shape_v =
+    async_mp_transport_shape<T>::value;
+
+template <class T, class = void>
+struct has_abort : std::false_type {};
+
+template <class T>
+struct has_abort<T, std::void_t<decltype(std::declval<T&>().abort())>>
+    : std::true_type {};
+
+template <class T>
+inline constexpr bool has_abort_v = has_abort<T>::value;
+
+// --- channels ------------------------------------------------
+//
+// A channel adapts a binary or multiparty async transport
+// to one peer-addressed shape for the shared operation
+// machinery. peer is ignored by the binary channel.
+
+template <class T>
+struct binary_channel {
+    T transport;
+
+    template <class F>
+    void send(std::size_t, const std::uint8_t* data, std::size_t size,
+              F&& done) {
+        transport.async_send(data, size, std::forward<F>(done));
+    }
+
+    template <class F>
+    void recv(std::size_t, std::uint8_t* data, std::size_t size,
+              F&& done) {
+        transport.async_recv(data, size, std::forward<F>(done));
+    }
+
+    void abort() {
+        if constexpr (has_abort_v<T>) transport.abort();
+    }
+};
+
+template <class T>
+struct mp_channel_adapter {
+    T transport;
+
+    template <class F>
+    void send(std::size_t peer, const std::uint8_t* data,
+              std::size_t size, F&& done) {
+        transport.async_send_to(peer, data, size, std::forward<F>(done));
+    }
+
+    template <class F>
+    void recv(std::size_t peer, std::uint8_t* data, std::size_t size,
+              F&& done) {
+        transport.async_recv_from(peer, data, size, std::forward<F>(done));
+    }
+
+    void abort() {
+        if constexpr (has_abort_v<T>) transport.abort();
+    }
+};
+
+// --- operation state machine ---------------------------------
+//
+// One async operation (a frame send or a frame receive)
+// runs through async_op_state, shared between the
+// awaitable in the coroutine frame and the transport
+// completion. The state owns the channel and the frame
+// buffers until the completion runs, so no buffer
+// dangles and no completion resumes a destroyed frame:
+// the awaitable's destructor clears `alive`, and finish()
+// resumes only a live, suspended coroutine, exactly once.
+//
+// finish() claims completion with the `finished` CAS (a
+// single writer of `err`), then publishes through the
+// `phase` CAS: 0 = await_suspend has not suspended yet,
+// 1 = suspended, 2 = completed. await_suspend CASes
+// 0 -> 1 and suspends; if the CAS fails the operation
+// already completed (inline or on another thread) and
+// await_suspend returns false, so the coroutine continues
+// without a stack-growing resume chain. finish() CASes
+// 1 -> 2 to resume. Completions may run on any thread,
+// concurrently with await_suspend.
+//
+// Send and receive drivers are trampolines: a completion
+// records its outcome and calls drive(); drive() runs
+// only one at a time (the `driving` CAS) and loops while
+// completions arrive inline, so a transport completing
+// synchronously per byte cannot recurse per byte.
+
+template <class Channel>
+struct async_op_state
+    : std::enable_shared_from_this<async_op_state<Channel>> {
+    Channel channel;
+    std::size_t peer = 0;
+    std::size_t max_frame = 0;
+    std::coroutine_handle<> handle{};
+    error_info err{error::ok, 0, 0};
+
+    std::atomic<bool> finished{false};
+    std::atomic<int> phase{0};
+    std::atomic<bool> alive{true};
+    std::atomic<bool> cancelled{false};
+
+    // Driver outcome slot.
+    std::atomic<bool> driving{false};
+    std::atomic<bool> has_outcome{false};
+    bool send_ok = false;
+    recv_outcome recv_oc{recv_status::error, 0};
+    std::size_t requested = 0;
+
+    // Send state: one frame to each peer in send_peers.
+    std::vector<std::uint8_t> frame;
+    std::vector<std::size_t> send_peers;
+    std::size_t send_step = 0;
+
+    // Receive state: frame assembly.
+    std::uint8_t header[4] = {};
+    std::size_t header_got = 0;
+    std::uint32_t length = 0;
+    bool have_header = false;
+    std::vector<std::uint8_t> payload;
+    std::size_t payload_got = 0;
+
+    explicit async_op_state(Channel ch) : channel(std::move(ch)) {}
+
+    void finish(error_info e) {
+        bool expected = false;
+        if (!finished.compare_exchange_strong(
+                expected, true, std::memory_order_acq_rel)) {
+            return;
+        }
+        err = e;
+        int p = 0;
+        if (phase.compare_exchange_strong(p, 2,
+                                          std::memory_order_acq_rel)) {
+            return;
+        }
+        if (p == 1 && alive.load(std::memory_order_acquire)) {
+            handle.resume();
+        }
+    }
+
+    void cancel() {
+        cancelled.store(true, std::memory_order_release);
+        finish(error_info{error::cancelled, 0, 0});
+        channel.abort();
+    }
+
+    // --- send driver ---
+
+    void kick_send() { drive_send(); }
+
+    void on_send_outcome(bool ok) {
+        send_ok = ok;
+        has_outcome.store(true, std::memory_order_seq_cst);
+        drive_send();
+    }
+
+    void drive_send() {
+        bool expected = false;
+        if (!driving.compare_exchange_strong(
+                expected, true, std::memory_order_seq_cst)) {
+            return;
+        }
+        while (true) {
+            if (finished.load(std::memory_order_seq_cst)) break;
+            if (has_outcome.load(std::memory_order_seq_cst)) {
+                has_outcome.store(false, std::memory_order_seq_cst);
+                if (!send_ok) {
+                    finish(error_info{error::transport_error, 0, 0});
+                    break;
+                }
+                ++send_step;
+                if (send_step >= send_peers.size()) {
+                    finish(error_info{error::ok, 0, 0});
+                    break;
+                }
+            }
+            auto self = this->shared_from_this();
+            channel.send(send_peers[send_step], frame.data(), frame.size(),
+                         [self](bool ok) { self->on_send_outcome(ok); });
+            if (!has_outcome.load(std::memory_order_seq_cst)) break;
+        }
+        driving.store(false, std::memory_order_seq_cst);
+        if (has_outcome.load(std::memory_order_seq_cst) &&
+            !finished.load(std::memory_order_seq_cst)) {
+            drive_send();
+        }
+    }
+
+    // --- receive driver ---
+
+    void kick_recv() { drive_recv(); }
+
+    void on_recv_outcome(recv_outcome o) {
+        recv_oc = o;
+        has_outcome.store(true, std::memory_order_seq_cst);
+        drive_recv();
+    }
+
+    void drive_recv() {
+        bool expected = false;
+        if (!driving.compare_exchange_strong(
+                expected, true, std::memory_order_seq_cst)) {
+            return;
+        }
+        while (true) {
+            if (finished.load(std::memory_order_seq_cst)) break;
+            if (has_outcome.load(std::memory_order_seq_cst)) {
+                has_outcome.store(false, std::memory_order_seq_cst);
+                if (!process_recv_outcome()) break;
+                continue;
+            }
+            std::uint8_t* buf = nullptr;
+            std::size_t n = 0;
+            if (!have_header) {
+                buf = header + header_got;
+                n = 4 - header_got;
+            } else {
+                buf = payload.data() + payload_got;
+                n = length - payload_got;
+            }
+            requested = n;
+            auto self = this->shared_from_this();
+            channel.recv(peer, buf, n, [self](recv_outcome o) {
+                self->on_recv_outcome(o);
+            });
+            if (!has_outcome.load(std::memory_order_seq_cst)) break;
+        }
+        driving.store(false, std::memory_order_seq_cst);
+        if (has_outcome.load(std::memory_order_seq_cst) &&
+            !finished.load(std::memory_order_seq_cst)) {
+            drive_recv();
+        }
+    }
+
+    // Consumes recv_oc. Returns false when the operation
+    // finished. Error mapping mirrors the synchronous
+    // frame reader (read_exact/read_frame_into).
+    bool process_recv_outcome() {
+        const recv_outcome o = recv_oc;
+        switch (o.status) {
+            case recv_status::bytes: {
+                if (o.bytes == 0 || o.bytes > requested) {
+                    finish(error_info{error::transport_error, 0, 0});
+                    return false;
+                }
+                if (!have_header) {
+                    header_got += o.bytes;
+                    if (header_got == 4) {
+                        length = load_le32(header);
+                        if (length > max_frame) {
+                            finish(error_info{error::frame_too_large,
+                                              context_u32(max_frame),
+                                              length});
+                            return false;
+                        }
+                        payload.resize(length);
+                        have_header = true;
+                        if (length == 0) {
+                            finish(error_info{error::ok, 0, 0});
+                            return false;
+                        }
+                    }
+                } else {
+                    payload_got += o.bytes;
+                    if (payload_got == length) {
+                        finish(error_info{error::ok, 0, 0});
+                        return false;
+                    }
+                }
+                return true;
+            }
+            case recv_status::closed:
+                if (!have_header && header_got == 0) {
+                    finish(error_info{error::peer_closed, 0, 0});
+                } else if (!have_header) {
+                    finish(error_info{error::truncated_frame, 4,
+                                      context_u32(header_got)});
+                } else {
+                    finish(error_info{error::truncated_frame,
+                                      context_u32(length),
+                                      context_u32(payload_got)});
+                }
+                return false;
+            case recv_status::would_block:
+            case recv_status::error:
+                finish(error_info{error::transport_error, 0, 0});
+                return false;
+        }
+        finish(error_info{error::transport_error, 0, 0});
+        return false;
+    }
+};
+
+// Awaitable base: registers cancellation, kicks the
+// driver, and suspends unless the operation already
+// completed.
+template <class Channel>
+struct op_awaitable {
+    std::shared_ptr<async_op_state<Channel>> st;
+    cancellation_token token;
+    cancellation_registration registration;
+    bool is_send = true;
+
+    op_awaitable() = default;
+    op_awaitable(std::shared_ptr<async_op_state<Channel>> state,
+                 cancellation_token tok, bool send)
+        : st(std::move(state)), token(std::move(tok)), is_send(send) {}
+
+    op_awaitable(const op_awaitable&) = delete;
+    op_awaitable& operator=(const op_awaitable&) = delete;
+
+    // Moving transfers ownership of the operation; the
+    // moved-from awaitable must not clear `alive`.
+    op_awaitable(op_awaitable&& other) noexcept
+        : st(std::move(other.st)),
+          token(std::move(other.token)),
+          registration(std::move(other.registration)),
+          is_send(other.is_send) {}
+
+    op_awaitable& operator=(op_awaitable&& other) noexcept {
+        if (this != &other) {
+            if (st) st->alive.store(false, std::memory_order_release);
+            st = std::move(other.st);
+            token = std::move(other.token);
+            registration = std::move(other.registration);
+            is_send = other.is_send;
+        }
+        return *this;
+    }
+
+    ~op_awaitable() {
+        if (st) st->alive.store(false, std::memory_order_release);
+    }
+
+    bool await_ready() const noexcept {
+        return st->finished.load(std::memory_order_acquire);
+    }
+
+    bool await_suspend(std::coroutine_handle<> h) {
+        st->handle = h;
+        if (token.cancelled()) {
+            st->finish(error_info{error::cancelled, 0, 0});
+            return false;
+        }
+        registration = cancellation_registration(
+            token, [state = st] { state->cancel(); });
+        if (is_send) {
+            st->kick_send();
+        } else {
+            st->kick_recv();
+        }
+        int p = 0;
+        return st->phase.compare_exchange_strong(
+            p, 1, std::memory_order_acq_rel);
+    }
+};
+
+// Send awaitable: Build maps the channel to the
+// operation result (the next endpoint) on success.
+template <class Channel, class Build>
+struct send_awaitable : op_awaitable<Channel> {
+    Build build;
+
+    send_awaitable(std::shared_ptr<async_op_state<Channel>> state,
+                   cancellation_token tok, Build b)
+        : op_awaitable<Channel>(std::move(state), std::move(tok), true),
+          build(std::move(b)) {}
+
+    send_awaitable(send_awaitable&&) = default;
+    send_awaitable& operator=(send_awaitable&&) = default;
+    send_awaitable(const send_awaitable&) = delete;
+    send_awaitable& operator=(const send_awaitable&) = delete;
+
+    auto await_resume() {
+        using result_type = decltype(build(std::move(this->st->channel)));
+        if (this->st->err.code != error::ok) {
+            return result_type(this->st->err);
+        }
+        return build(std::move(this->st->channel));
+    }
+};
+
+// Receive awaitable: Build maps the channel and the
+// received frame payload to the operation result.
+template <class Channel, class Build>
+struct recv_awaitable : op_awaitable<Channel> {
+    Build build;
+
+    recv_awaitable(std::shared_ptr<async_op_state<Channel>> state,
+                   cancellation_token tok, Build b)
+        : op_awaitable<Channel>(std::move(state), std::move(tok), false),
+          build(std::move(b)) {}
+
+    recv_awaitable(recv_awaitable&&) = default;
+    recv_awaitable& operator=(recv_awaitable&&) = default;
+    recv_awaitable(const recv_awaitable&) = delete;
+    recv_awaitable& operator=(const recv_awaitable&) = delete;
+
+    auto await_resume() {
+        using result_type = decltype(build(std::move(this->st->channel),
+                                           std::move(this->st->payload)));
+        if (this->st->err.code != error::ok) {
+            return result_type(this->st->err);
+        }
+        return build(std::move(this->st->channel),
+                     std::move(this->st->payload));
+    }
+};
+}  // namespace detail
+
+}  // namespace parley
+
+#endif  // PARLEY_DETAIL_ASYNC_AVAILABLE
