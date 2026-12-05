@@ -41,6 +41,16 @@ are positional, and compatible evolution appends fields
 only when both peers decode the extended form.
 - C++17 is the baseline and will not be raised in 0.x.
   C++20 features are guarded enhancements only.
+- The async layer requires C++20 coroutines. The core
+  library remains C++17; including the async header
+  under an older standard is a compile-time error. The
+  async transport contract (operations, exactly-once
+  completion, optional `abort()`), the cancellation
+  semantics, and the lifetime contract in
+  `docs/api.md` are part of the compatibility surface.
+- `error` enumerators are append-only: new values are
+  added at the end and existing values are never
+  renumbered. `error::cancelled` was added in 0.3.0.
 
 1.0.0 will be declared when the API is frozen and the
 library has survived real use without serious bugs. From
