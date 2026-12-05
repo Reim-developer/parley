@@ -3,7 +3,10 @@
 // live in test_handshake.cxx; fingerprint pins are below.
 
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -292,3 +295,287 @@ TEST(Subtyping, WireCompatibilityIsStrictlyStronger) {
     EXPECT_TRUE((parley::is_subtype_v<C4, C1>));
     EXPECT_FALSE((parley::wire_compatible_v<C4, C1>));
 }
+
+// --- coercion --------------------------------------------------------------
+
+namespace {
+
+// Records every byte the endpoint sends, over a memory
+// transport.
+struct recording_transport {
+    parley::memory_transport inner;
+    std::shared_ptr<std::vector<std::uint8_t>> sent;
+    std::shared_ptr<std::mutex> sent_mutex;
+
+    bool send_bytes(const std::uint8_t* data, std::size_t size) {
+        {
+            std::lock_guard<std::mutex> lock(*sent_mutex);
+            sent->insert(sent->end(), data, data + size);
+        }
+        return inner.send_bytes(data, size);
+    }
+    parley::recv_outcome recv_bytes(std::uint8_t* data, std::size_t size) {
+        return inner.recv_bytes(data, size);
+    }
+};
+
+struct recorded_pair {
+    recording_transport a;
+    recording_transport b;
+    std::shared_ptr<std::vector<std::uint8_t>> a_sent;
+    std::shared_ptr<std::vector<std::uint8_t>> b_sent;
+};
+
+recorded_pair make_recorded_pair() {
+    auto transports = parley::make_memory_pair();
+    recorded_pair p;
+    p.a_sent = std::make_shared<std::vector<std::uint8_t>>();
+    p.b_sent = std::make_shared<std::vector<std::uint8_t>>();
+    auto ma = std::make_shared<std::mutex>();
+    auto mb = std::make_shared<std::mutex>();
+    p.a = recording_transport{std::move(transports.first), p.a_sent, ma};
+    p.b = recording_transport{std::move(transports.second), p.b_sent, mb};
+    return p;
+}
+
+using rec_transport = recording_transport;
+using server_ep = parley::endpoint<parley::dual_t<C1>, rec_transport>;
+
+// Server speaking dual<C1>: recv Auth, select Welcome, then
+// loop offer Query (recv Request, send Response+1) / Quit.
+bool run_server(server_ep ep) {
+    auto r1 = std::move(ep).recv();
+    if (!r1) return false;
+    auto ep2 = std::move(std::move(r1).value().next);
+    auto r2 = std::move(ep2).select(Welcome{});
+    if (!r2) return false;
+    auto ep3 = std::move(r2).value();
+    bool quit = false;
+    while (!quit) {
+        auto m = std::move(ep3).match(
+            parley::handler<Query>([&](auto&& qep) {
+                auto rq = std::move(qep).recv();
+                if (!rq) return false;
+                auto got = std::move(rq).value();
+                auto rs = std::move(got.next).send(Response{got.msg.n + 1});
+                if (!rs) return false;
+                ep3 = std::move(rs).value();
+                return true;
+            }),
+            parley::handler<Quit>([&](auto&&) {
+                quit = true;
+                return true;
+            }));
+        if (!m || !m.value()) return false;
+    }
+    return true;
+}
+
+// Client speaking C1 through a flow chain.
+template <class EP>
+bool run_client_flow(EP ep) {
+    auto sent = parley::flow(std::move(ep)).send(AuthMsg{"reim"}).done();
+    if (!sent) return false;
+    auto m = std::move(sent).value().match(
+        parley::handler<Welcome>([](auto&& wep) {
+            auto step = parley::flow(std::move(wep))
+                            .select(Query{})
+                            .send(Request{7})
+                            .recv();
+            if (!step) return false;
+            auto got = std::move(step).value();
+            if (got.msg.n != 8) return false;
+            auto done = parley::flow(std::move(got.next)).select(Quit{}).done();
+            return done.has_value();
+        }),
+        parley::handler<Denied>([](auto&&) { return false; }));
+    return m.has_value() && m.value();
+}
+
+// Runs one client session against a dual<C1> server and
+// returns the client->server bytes. Mode 0: direct C1.
+// Mode 1: coerce C3 -> C1 at session start. Mode 2: speak
+// C2 through Auth/Welcome, coerce the loop state to C1's
+// QueryLoop, then select Quit (unavailable under C2).
+std::vector<std::uint8_t> run_client_session_bytes(int mode) {
+    auto pair = make_recorded_pair();
+    bool server_ok = false;
+    std::thread server([&] {
+        server_ok = run_server(server_ep(std::move(pair.b)));
+    });
+    bool ok = false;
+    if (mode == 0) {
+        ok = run_client_flow(
+            parley::endpoint<C1, rec_transport>(std::move(pair.a)));
+    } else if (mode == 1) {
+        auto ep = parley::endpoint<C3, rec_transport>(std::move(pair.a));
+        ok = run_client_flow(std::move(ep).template coerce<C1>());
+    } else {
+        auto ep = parley::endpoint<C2, rec_transport>(std::move(pair.a));
+        auto r1 = std::move(ep).send(AuthMsg{"reim"});
+        if (r1) {
+            auto m = std::move(r1).value().match(
+                parley::handler<Welcome>([](auto&& wep) {
+                    auto coerced =
+                        std::move(wep).template coerce<QueryLoop>();
+                    auto step = parley::flow(std::move(coerced))
+                                    .select(Query{})
+                                    .send(Request{7})
+                                    .recv();
+                    if (!step) return false;
+                    auto got = std::move(step).value();
+                    if (got.msg.n != 8) return false;
+                    auto done = parley::flow(std::move(got.next))
+                                    .select(Quit{})
+                                    .done();
+                    return done.has_value();
+                }),
+                parley::handler<Denied>([](auto&&) { return false; }));
+            ok = m.has_value() && m.value();
+        }
+    }
+    server.join();
+    if (!ok || !server_ok) return {};
+    return *pair.a_sent;
+}
+
+}  // namespace
+
+TEST(Coercion, SessionTrafficIsByteIdentical) {
+    const auto direct = run_client_session_bytes(0);
+    const auto at_start = run_client_session_bytes(1);
+    const auto mid = run_client_session_bytes(2);
+    ASSERT_FALSE(direct.empty());
+    EXPECT_EQ(at_start, direct);
+    EXPECT_EQ(mid, direct);
+}
+
+TEST(Coercion, IdentityCoercePreservesSession) {
+    auto pair = make_recorded_pair();
+    bool server_ok = false;
+    std::thread server([&] {
+        server_ok = run_server(server_ep(std::move(pair.b)));
+    });
+    auto ep = parley::endpoint<C1, rec_transport>(std::move(pair.a));
+    const bool ok =
+        run_client_flow(std::move(ep).template coerce<C1>());
+    server.join();
+    EXPECT_TRUE(ok);
+    EXPECT_TRUE(server_ok);
+}
+
+TEST(Coercion, ConsumedEndpointStaysConsumed) {
+    auto pair = make_recorded_pair();
+    auto ep = parley::endpoint<C1, rec_transport>(std::move(pair.a));
+    auto r1 = std::move(ep).send(AuthMsg{"reim"});
+    ASSERT_TRUE(r1.has_value());
+    // ep is consumed; coercing it yields a consumed endpoint.
+    auto coerced = std::move(ep).template coerce<C1>();
+    EXPECT_FALSE(coerced.alive());
+    auto r2 = std::move(coerced).send(AuthMsg{"reim"});
+    ASSERT_FALSE(r2.has_value());
+    EXPECT_EQ(r2.error(), parley::error::invalid_state);
+}
+
+#if PARLEY_DETAIL_ASYNC_AVAILABLE
+
+namespace {
+
+using async_client_ep =
+    parley::async_endpoint<C1, parley::async_memory_transport>;
+using async_server_ep =
+    parley::async_endpoint<parley::dual_t<C1>,
+                           parley::async_memory_transport>;
+
+parley::task<parley::result<void>> async_server(async_server_ep ep) {
+    auto r1 = co_await std::move(ep).co_recv();
+    if (!r1) co_return r1.error_info();
+    auto r2 = co_await std::move(std::move(r1).value().next)
+                  .co_select(Welcome{});
+    if (!r2) co_return r2.error_info();
+    auto ep3 = std::move(r2).value();
+    auto m = co_await std::move(ep3).co_match(
+        parley::handler<Query>([](auto&& qep) -> parley::task<
+                                   parley::result<void>> {
+            auto rq = co_await std::move(qep).co_recv();
+            if (!rq) co_return rq.error_info();
+            auto got = std::move(rq).value();
+            auto rs = co_await std::move(got.next).co_send(
+                Response{got.msg.n + 1});
+            if (!rs) co_return rs.error_info();
+            auto rq2 = co_await std::move(rs).value().co_offer();
+            if (!rq2) co_return rq2.error_info();
+            co_return parley::result<void>{};
+        }),
+        parley::handler<Quit>(
+            [](auto&&) -> parley::task<parley::result<void>> {
+                co_return parley::result<void>{};
+            }));
+    if (!m) co_return m.error_info();
+    co_return parley::result<void>{};
+}
+
+parley::task<parley::result<std::uint32_t>> async_client(async_client_ep ep) {
+    auto sent = co_await parley::co_flow(std::move(ep)).send(AuthMsg{"reim"});
+    if (!sent) co_return sent.error_info();
+    auto m = co_await std::move(sent).value().co_match(
+        parley::handler<Welcome>([](auto&& wep) -> parley::task<
+                                     parley::result<std::uint32_t>> {
+            auto step = co_await parley::co_flow(std::move(wep))
+                            .select(Query{})
+                            .send(Request{7})
+                            .recv();
+            if (!step) co_return step.error_info();
+            auto got = std::move(step).value();
+            auto done = co_await parley::co_flow(std::move(got.next))
+                            .select(Quit{});
+            if (!done) co_return done.error_info();
+            co_return got.msg.n;
+        }),
+        parley::handler<Denied>([](auto&&) -> parley::task<
+                                    parley::result<std::uint32_t>> {
+            co_return parley::error::protocol_violation;
+        }));
+    if (!m) co_return m.error_info();
+    co_return std::move(m).value();
+}
+
+}  // namespace
+
+TEST(Coercion, AsyncCoerceComposesWithFlow) {
+    auto [server_t, client_t] = parley::make_async_memory_pair();
+    auto server_task = async_server(async_server_ep(std::move(server_t)));
+    server_task.start();
+    auto client_ep =
+        parley::async_endpoint<C3, parley::async_memory_transport>(
+            std::move(client_t));
+    auto coerced = std::move(client_ep).template coerce<C1>();
+    auto client_result =
+        parley::sync_wait(async_client(std::move(coerced)));
+    ASSERT_TRUE(client_result.has_value());
+    EXPECT_EQ(client_result.value(), 8u);
+    ASSERT_TRUE(server_task.done());
+    auto server_result = parley::sync_wait(
+        [](parley::task<parley::result<void>> t)
+            -> parley::task<parley::result<void>> {
+            co_return co_await std::move(t);
+        }(std::move(server_task)));
+    EXPECT_TRUE(server_result.has_value());
+}
+
+TEST(Coercion, AsyncConsumedEndpointStaysConsumed) {
+    auto [server_t, client_t] = parley::make_async_memory_pair();
+    (void)server_t;
+    auto ep = parley::async_endpoint<C1, parley::async_memory_transport>(
+        std::move(client_t));
+    auto moved = std::move(ep);
+    auto coerced = std::move(ep).template coerce<C1>();
+    EXPECT_FALSE(coerced.alive());
+    auto task = async_client(std::move(coerced));
+    auto result = parley::sync_wait(std::move(task));
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), parley::error::invalid_state);
+    (void)moved;
+}
+
+#endif  // coroutines

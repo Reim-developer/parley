@@ -139,6 +139,20 @@ public:
 
     bool alive() const noexcept { return alive_; }
 
+    // Rewraps this endpoint as protocol Q, moving the
+    // channel unchanged. Requires wire_compatible_v<P, Q>,
+    // as endpoint::coerce does; the alive flag is
+    // preserved and no transport I/O is performed.
+    template <class Q>
+    [[nodiscard]] async_endpoint<Q, T, MaxFrame> coerce() && {
+        assert_wire_compatible<P, Q>();
+        async_endpoint<Q, T, MaxFrame> out =
+            async_endpoint<Q, T, MaxFrame>::adopt(std::move(channel_));
+        out.alive_ = alive_;
+        alive_ = false;
+        return out;
+    }
+
     template <class Msg>
     [[nodiscard]] auto co_send(Msg&& msg,
                                cancellation_token token = {}) && {

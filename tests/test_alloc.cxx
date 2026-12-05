@@ -275,3 +275,31 @@ TEST(Alloc, AsyncFlowChainDeltaBounded) {
 #endif
 }
 #endif
+
+namespace {
+
+struct Query {};
+struct Quit {};
+
+using wide_loop = parley::rec<
+    Loop, parley::select<parley::branch<
+              Query, parley::send<M, parley::recv<M, parley::var<Loop>>>>,
+          parley::branch<Quit, parley::end>>>;
+
+using narrow_loop = parley::rec<
+    Loop, parley::select<parley::branch<
+              Query, parley::send<M, parley::recv<M, parley::var<Loop>>>>>>;
+
+}  // namespace
+
+TEST(Alloc, CoerceAllocatesNothing) {
+    auto transports = parley::make_memory_pair();
+    auto ep = parley::endpoint<narrow_loop, parley::memory_transport>(
+        std::move(transports.first));
+    g_allocs.store(0, std::memory_order_relaxed);
+    auto coerced = std::move(ep).template coerce<wide_loop>();
+#if PARLEY_TEST_ALLOC_COUNTING
+    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#endif
+    EXPECT_TRUE(coerced.alive());
+}

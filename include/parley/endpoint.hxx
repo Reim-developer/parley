@@ -40,6 +40,7 @@
 
 #include <parley/codec.hxx>
 #include <parley/protocol.hxx>
+#include <parley/subtyping.hxx>
 #include <parley/outcome.hxx>
 #include <parley/result.hxx>
 #include <parley/framing.hxx>
@@ -451,6 +452,28 @@ public:
     // moved from. Operations on a consumed endpoint return
     // error::invalid_state.
     bool alive() const noexcept { return state_.alive; }
+
+    // Rewraps this endpoint as protocol Q, moving the
+    // session state unchanged. Requires
+    // wire_compatible_v<P, Q>: P must be a subtype of Q
+    // with aligned branch indices, because traffic
+    // already exchanged under P used P's indices. The
+    // alive flag is preserved: coercing a consumed
+    // endpoint yields a consumed endpoint. Coercion
+    // performs no transport I/O and allocates nothing.
+    // Session-start coercion without index alignment is
+    // available through the handshake (handshake_as),
+    // where every index on the wire is Q's from the
+    // first byte.
+    template <class Q>
+    [[nodiscard]] endpoint<Q, Transport, MaxFrame> coerce() && {
+        assert_wire_compatible<P, Q>();
+        const bool was_alive = state_.alive;
+        endpoint<Q, Transport, MaxFrame> out(std::move(state_));
+        out.state_.alive = was_alive;
+        state_.alive = false;
+        return out;
+    }
 
     template <class Msg>
     [[nodiscard]] PARLEY_DETAIL_NOINLINE auto send(Msg&& msg) && -> result<endpoint<detail::next_t<P>, Transport, MaxFrame>> {
