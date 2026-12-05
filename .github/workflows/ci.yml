@@ -63,7 +63,11 @@ jobs:
           if [ -n "${{ matrix.cxx }}" ]; then
             export CXX="${{ matrix.cxx }}"
           fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+          extra=""
+          if [ "${{ matrix.std }}" = "20" ] && { [ "${{ matrix.label }}" = "gcc" ] || [ "${{ matrix.label }}" = "msvc" ]; }; then
+            extra="-DPARLEY_BUILD_ASIO_EXAMPLE=ON"
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=${{ matrix.std }} $extra
 
       - name: Build
         run: cmake --build build --config Release
