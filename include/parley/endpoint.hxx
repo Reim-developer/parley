@@ -336,10 +336,10 @@ struct endpoint_state {
 template <class Transport, class Msg, std::size_t MaxFrame>
 PARLEY_DETAIL_NOINLINE result<void> core_send(endpoint_state<Transport>& state, const Msg& msg) {
     if constexpr (codec_is_fixed_v<Msg> && codec_fixed_size_v<Msg> <= 128) {
-        if constexpr (codec_fixed_size_v<Msg> > MaxFrame) {
-            return error_info{error::frame_too_large,
-                              context_u32(MaxFrame),
-                              context_u32(codec_fixed_size_v<Msg>)};
+        if (auto r = check_frame_length(codec_fixed_size_v<Msg>,
+                                        MaxFrame);
+            !r) {
+            return r.error_info();
         } else {
             std::uint8_t stack_buf[4 + 128];
             store_le32(stack_buf,
@@ -355,10 +355,8 @@ PARLEY_DETAIL_NOINLINE result<void> core_send(endpoint_state<Transport>& state, 
         state.encode_buf.resize(4);
         encode_into<Msg>(msg, state.encode_buf);
         const std::size_t payload = state.encode_buf.size() - 4;
-        if (payload > MaxFrame) {
-            return error_info{error::frame_too_large,
-                              context_u32(MaxFrame),
-                              context_u32(payload)};
+        if (auto r = check_frame_length(payload, MaxFrame); !r) {
+            return r.error_info();
         }
         store_le32(state.encode_buf.data(),
                    static_cast<std::uint32_t>(payload));
@@ -377,11 +375,8 @@ PARLEY_DETAIL_NOINLINE result<Msg> core_recv(endpoint_state<Transport>& state) {
     auto decoded = codec<Msg>::decode(state.frame_buf.data(),
                                       state.frame_buf.size());
     if (!decoded) {
-        error_info info = decoded.error_info();
-        if (info.observed == 0) {
-            info.observed = context_u32(state.frame_buf.size());
-        }
-        return info;
+        return decode_failed_info(decoded.error_info(),
+                                  state.frame_buf.size());
     }
     return decoded;
 }
@@ -403,16 +398,8 @@ PARLEY_DETAIL_NOINLINE result<std::uint32_t> core_recv_index(endpoint_state<Tran
         !r) {
         return r.error_info();
     }
-    if (state.frame_buf.size() != 4) {
-        return error_info{error::protocol_violation, 4,
-                          context_u32(state.frame_buf.size())};
-    }
-    const std::uint32_t index = load_le32(state.frame_buf.data());
-    if (index >= branch_count) {
-        return error_info{error::protocol_violation,
-                          context_u32(branch_count), index};
-    }
-    return index;
+    return validate_index_frame(state.frame_buf.data(),
+                                state.frame_buf.size(), branch_count);
 }
 
 }  // namespace detail

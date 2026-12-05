@@ -80,6 +80,81 @@ inline std::uint32_t load_le32(const std::uint8_t in[4]) noexcept {
            (static_cast<std::uint32_t>(in[3]) << 24);
 }
 
+// --- frame validation ---------------------------------------
+//
+// The hostile-input rules for received frames, in one
+// place: the synchronous frame reader and the async
+// operation state machine both validate through these
+// helpers, so the error codes and the expected/observed
+// context fields cannot drift between them.
+
+inline error_info frame_too_large_info(std::size_t max_frame,
+                                       std::size_t length) noexcept {
+    return error_info{error::frame_too_large, context_u32(max_frame),
+                      context_u32(length)};
+}
+
+inline result<void> check_frame_length(std::size_t length,
+                                       std::size_t max_frame) {
+    if (length > max_frame) {
+        return frame_too_large_info(max_frame, length);
+    }
+    return {};
+}
+
+inline error_info truncated_frame_info(std::size_t size,
+                                       std::size_t got) noexcept {
+    return error_info{error::truncated_frame, context_u32(size),
+                      context_u32(got)};
+}
+
+// Maps a peer close to peer_closed (clean close between
+// frames) or truncated_frame (close mid-frame, with the
+// byte count received as the observed context).
+inline error_info closed_frame_info(bool at_frame_start, std::size_t size,
+                                    std::size_t got) noexcept {
+    if (at_frame_start && got == 0) {
+        return error_info{error::peer_closed, 0, 0};
+    }
+    return truncated_frame_info(size, got);
+}
+
+// A transport reporting bytes must report between 1 and
+// the requested count; anything else is a contract
+// violation.
+inline bool valid_byte_count(std::size_t bytes,
+                             std::size_t requested) noexcept {
+    return bytes >= 1 && bytes <= requested;
+}
+
+// Validates a branch-selection frame: the payload is
+// exactly the 4-byte little-endian branch index, and the
+// index names a branch of the choice.
+inline result<std::uint32_t> validate_index_frame(
+    const std::uint8_t* payload, std::size_t size,
+    std::size_t branch_count) {
+    if (size != 4) {
+        return error_info{error::protocol_violation, 4,
+                          context_u32(size)};
+    }
+    const std::uint32_t index = load_le32(payload);
+    if (index >= branch_count) {
+        return error_info{error::protocol_violation,
+                          context_u32(branch_count), index};
+    }
+    return index;
+}
+
+// Fills the observed context of a codec failure with the
+// payload size when the codec left it unset.
+inline error_info decode_failed_info(error_info codec_info,
+                                     std::size_t payload_size) noexcept {
+    if (codec_info.observed == 0) {
+        codec_info.observed = context_u32(payload_size);
+    }
+    return codec_info;
+}
+
 template <class Transport>
 result<void> write_all(Transport& t, const std::uint8_t* data,
                        std::size_t size) {
@@ -96,8 +171,7 @@ result<void> write_frame_scratch(Transport& t,
                                  const std::uint8_t* payload,
                                  std::size_t size) {
     if (size > 0xffffffffu) {
-        return error_info{error::frame_too_large, 0xffffffffu,
-                          context_u32(size)};
+        return frame_too_large_info(0xffffffffu, size);
     }
     scratch.resize(4 + size);
     store_le32(scratch.data(), static_cast<std::uint32_t>(size));
@@ -118,7 +192,7 @@ result<void> read_exact(Transport& t, std::uint8_t* data, std::size_t size,
         const recv_outcome r = t.recv_bytes(data + got, size - got);
         switch (r.status) {
             case recv_status::bytes:
-                if (r.bytes == 0 || r.bytes > size - got) {
+                if (!valid_byte_count(r.bytes, size - got)) {
                     return error::transport_error;
                 }
                 got += r.bytes;
@@ -126,9 +200,7 @@ result<void> read_exact(Transport& t, std::uint8_t* data, std::size_t size,
             case recv_status::would_block:
                 return error::would_block;
             case recv_status::closed:
-                if (got == 0 && at_frame_start) return error::peer_closed;
-                return error_info{error::truncated_frame,
-                                  context_u32(size), context_u32(got)};
+                return closed_frame_info(at_frame_start, size, got);
             case recv_status::error:
                 return error::transport_error;
         }
@@ -157,11 +229,10 @@ result<void> read_frame_into(Transport& t, std::size_t max_frame,
             return r.error_info();
         }
         progress.length = load_le32(progress.header);
-        if (progress.length > max_frame) {
-            const std::uint32_t length = progress.length;
+        if (auto r = check_frame_length(progress.length, max_frame);
+            !r) {
             progress = frame_progress{};
-            return error_info{error::frame_too_large,
-                              context_u32(max_frame), length};
+            return r.error_info();
         }
         out.resize(progress.length);
         progress.payload_got = 0;

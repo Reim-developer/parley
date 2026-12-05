@@ -349,4 +349,63 @@ TEST(WouldBlock, FailureAfterWouldBlockStillConsumes) {
     EXPECT_FALSE(ep.alive());
 }
 
+TEST(FrameValidation, LengthCheck) {
+    EXPECT_TRUE(parley::detail::check_frame_length(8, 8));
+    auto r = parley::detail::check_frame_length(9, 8);
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error_info().code, parley::error::frame_too_large);
+    EXPECT_EQ(r.error_info().expected, 8u);
+    EXPECT_EQ(r.error_info().observed, 9u);
+}
+
+TEST(FrameValidation, ClosedMapping) {
+    auto clean = parley::detail::closed_frame_info(true, 4, 0);
+    EXPECT_EQ(clean.code, parley::error::peer_closed);
+    auto mid_header = parley::detail::closed_frame_info(true, 4, 2);
+    EXPECT_EQ(mid_header.code, parley::error::truncated_frame);
+    EXPECT_EQ(mid_header.expected, 4u);
+    EXPECT_EQ(mid_header.observed, 2u);
+    auto mid_payload = parley::detail::closed_frame_info(false, 10, 0);
+    EXPECT_EQ(mid_payload.code, parley::error::truncated_frame);
+    EXPECT_EQ(mid_payload.expected, 10u);
+    EXPECT_EQ(mid_payload.observed, 0u);
+}
+
+TEST(FrameValidation, ByteCount) {
+    EXPECT_TRUE(parley::detail::valid_byte_count(1, 4));
+    EXPECT_TRUE(parley::detail::valid_byte_count(4, 4));
+    EXPECT_FALSE(parley::detail::valid_byte_count(0, 4));
+    EXPECT_FALSE(parley::detail::valid_byte_count(5, 4));
+}
+
+TEST(FrameValidation, IndexFrame) {
+    std::uint8_t payload[4];
+    parley::detail::store_le32(payload, 1);
+    auto ok = parley::detail::validate_index_frame(payload, 4, 2);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(ok.value(), 1u);
+
+    auto short_frame = parley::detail::validate_index_frame(payload, 2, 2);
+    ASSERT_FALSE(short_frame);
+    EXPECT_EQ(short_frame.error_info().code,
+              parley::error::protocol_violation);
+    EXPECT_EQ(short_frame.error_info().expected, 4u);
+    EXPECT_EQ(short_frame.error_info().observed, 2u);
+
+    parley::detail::store_le32(payload, 7);
+    auto bad_index = parley::detail::validate_index_frame(payload, 4, 2);
+    ASSERT_FALSE(bad_index);
+    EXPECT_EQ(bad_index.error_info().expected, 2u);
+    EXPECT_EQ(bad_index.error_info().observed, 7u);
+}
+
+TEST(FrameValidation, DecodeInfoFill) {
+    auto filled = parley::detail::decode_failed_info(
+        parley::error_info{parley::error::decode_failed, 0, 0}, 12);
+    EXPECT_EQ(filled.observed, 12u);
+    auto kept = parley::detail::decode_failed_info(
+        parley::error_info{parley::error::decode_failed, 0, 3}, 12);
+    EXPECT_EQ(kept.observed, 3u);
+}
+
 }  // namespace
