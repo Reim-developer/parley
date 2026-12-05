@@ -139,12 +139,11 @@ public:
     using error_type = E;
 
     result() noexcept : err_(E{}), has_(true) {}
-    result(E err) noexcept
-        : err_(err),
-          info_(std::is_same_v<E, ::parley::error>
-                    ? ::parley::error_info{err, 0, 0}
-                    : ::parley::error_info{}),
-          has_(false) {}
+    result(E err) noexcept : err_(err), has_(false) {
+        if constexpr (std::is_same_v<E, ::parley::error>) {
+            info_ = ::parley::error_info{err, 0, 0};
+        }
+    }
 
     template <class U = E,
               std::enable_if_t<std::is_same_v<U, ::parley::error>, int> = 0>
