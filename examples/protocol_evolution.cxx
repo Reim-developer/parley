@@ -176,7 +176,9 @@ bool run_mismatched_client(parley::memory_transport transport) {
 
 int main() {
     {
-        auto [server_t, client_t] = parley::make_memory_pair();
+        auto transports = parley::make_memory_pair();
+        auto server_t = std::move(transports.first);
+        auto client_t = std::move(transports.second);
         bool server_ok = false;
         std::thread server([&] {
             auto ep =
@@ -189,7 +191,9 @@ int main() {
         if (!client_ok || !server_ok) return 1;
     }
     {
-        auto [server_t, client_t] = parley::make_memory_pair();
+        auto transports = parley::make_memory_pair();
+        auto server_t = std::move(transports.first);
+        auto client_t = std::move(transports.second);
         std::thread server([&] {
             auto ep =
                 parley::handshake<parley::dual_t<client_v1>>(

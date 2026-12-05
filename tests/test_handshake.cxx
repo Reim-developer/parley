@@ -198,7 +198,9 @@ std::array<std::uint8_t, 22> make_hello(std::uint64_t fingerprint,
 }  // namespace
 
 TEST(Handshake, ExactMatchRunsSession) {
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     bool server_ok = false;
     std::thread server([&] {
         auto ep = parley::handshake<parley::dual_t<C1>>(std::move(server_t));
@@ -215,7 +217,9 @@ TEST(Handshake, NewerClientOlderServer) {
     // Client v2 (predecessor C1) against a v1 server: the
     // server accepts through the client's compat
     // fingerprint, the client through its predecessor.
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     bool server_ok = false;
     std::thread server([&] {
         auto ep = parley::handshake<parley::dual_t<C1>>(std::move(server_t));
@@ -249,7 +253,9 @@ TEST(Handshake, ServerServesBothGenerationsSpeakingOld) {
     // client exactly and a C2 client through the C2
     // compat fingerprint.
     for (int gen = 1; gen <= 2; ++gen) {
-        auto [server_t, client_t] = parley::make_memory_pair();
+        auto transports = parley::make_memory_pair();
+        auto server_t = std::move(transports.first);
+        auto client_t = std::move(transports.second);
         bool server_ok = false;
         std::thread server([&] {
             auto ep =
@@ -299,7 +305,9 @@ TEST(Handshake, ServerSpeaksNewerViaHandshakeAs) {
     // A server implemented against dual<C1> speaks
     // dual<C2> to a C2 client and uses the new Legacy
     // branch (dual<C1> <: dual<C2>).
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     bool server_ok = false;
     std::thread server([&] {
         auto ep = parley::handshake_as<parley::dual_t<C1>,
@@ -328,7 +336,9 @@ TEST(Handshake, ServerSpeaksNewerViaHandshakeAs) {
 TEST(Handshake, HandshakeAsDeclaresSupertype) {
     // A C3 implementation speaking C1 on the wire to a v1
     // server; the returned endpoint is endpoint<C1>.
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     bool server_ok = false;
     std::thread server([&] {
         auto ep = parley::handshake<parley::dual_t<C1>>(std::move(server_t));
@@ -352,7 +362,9 @@ TEST(Handshake, TwoGenerationSkewNeedsHandshakeAs) {
     // handshake_as<C3, C1> bridges the gap (subtyping is
     // transitive, so C3 <: C1).
     {
-        auto [server_t, client_t] = parley::make_memory_pair();
+        auto transports = parley::make_memory_pair();
+        auto server_t = std::move(transports.first);
+        auto client_t = std::move(transports.second);
         parley::error server_error = parley::error::ok;
         std::thread server([&] {
             auto ep = parley::handshake<parley::dual_t<C1>>(
@@ -366,7 +378,9 @@ TEST(Handshake, TwoGenerationSkewNeedsHandshakeAs) {
         EXPECT_EQ(server_error, parley::error::protocol_mismatch);
     }
     {
-        auto [server_t, client_t] = parley::make_memory_pair();
+        auto transports = parley::make_memory_pair();
+        auto server_t = std::move(transports.first);
+        auto client_t = std::move(transports.second);
         bool server_ok = false;
         std::thread server([&] {
             auto ep = parley::handshake<parley::dual_t<C1>>(
@@ -383,7 +397,9 @@ TEST(Handshake, TwoGenerationSkewNeedsHandshakeAs) {
 }
 
 TEST(Handshake, MismatchFailsBothSidesBeforeSessionBytes) {
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     parley::error server_error = parley::error::ok;
     std::thread server([&] {
         auto ep =
@@ -407,7 +423,9 @@ TEST(Handshake, MismatchFailsBothSidesBeforeSessionBytes) {
 }
 
 TEST(Handshake, BadMagicIsProtocolMismatch) {
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     std::thread hostile([&] {
         std::array<std::uint8_t, 22> junk{};
         junk.fill(0xab);
@@ -420,7 +438,9 @@ TEST(Handshake, BadMagicIsProtocolMismatch) {
 }
 
 TEST(Handshake, GarbageFingerprintIsProtocolMismatch) {
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     std::thread hostile([&] {
         const auto hello = make_hello(0xdeadbeefcafef00dull, 0);
         (void)server_t.send_bytes(hello.data(), hello.size());
@@ -435,7 +455,9 @@ TEST(Handshake, GarbageFingerprintIsProtocolMismatch) {
 TEST(Handshake, SelfFingerprintConfusionIsMismatch) {
     // The peer announces fingerprint<C1> where
     // fingerprint<dual<C1>> is required.
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     std::thread hostile([&] {
         const auto hello =
             make_hello(parley::protocol_fingerprint_v<C1>, 0);
@@ -451,7 +473,9 @@ TEST(Handshake, SelfFingerprintConfusionIsMismatch) {
 }
 
 TEST(Handshake, TruncatedHelloIsTruncatedFrame) {
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     std::thread hostile([t = std::move(server_t)]() mutable {
         const auto hello =
             make_hello(parley::protocol_fingerprint_v<parley::dual_t<C1>>, 0);
@@ -467,7 +491,9 @@ TEST(Handshake, TruncatedHelloIsTruncatedFrame) {
 }
 
 TEST(Handshake, CloseBeforeHelloIsPeerClosed) {
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     std::thread hostile([t = std::move(server_t)]() mutable {
         // Close without sending anything.
     });
@@ -481,7 +507,9 @@ TEST(Handshake, OversizedHelloPrefixDoesNotDesync) {
     // A peer that sends a valid hello followed by session
     // bytes in one burst: the handshake consumes exactly
     // 22 bytes and the session proceeds.
-    auto [server_t, client_t] = parley::make_memory_pair();
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
     bool server_ok = false;
     std::thread server([&] {
         auto ep = parley::handshake<parley::dual_t<C1>>(std::move(server_t));
