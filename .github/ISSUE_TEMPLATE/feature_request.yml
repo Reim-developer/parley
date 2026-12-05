@@ -1,0 +1,25 @@
+name: Feature request
+description: Propose a protocol, API, or diagnostic improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The protocol or use case parley cannot express or handle today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API
+      description: A sketch of the API as it would be used, including the protocol type.
+      render: cpp
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds in use today and why they are insufficient.
