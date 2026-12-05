@@ -47,6 +47,32 @@ template <>
 struct parley::codec<Response>
     : parley::struct_codec<Response, &Response::n> {};
 
+template <>
+struct parley::payload_tag<AuthMsg> : parley::field_tags<std::string> {};
+template <>
+struct parley::payload_tag<Request>
+    : parley::field_tags<std::uint32_t> {};
+template <>
+struct parley::payload_tag<Response>
+    : parley::field_tags<std::uint32_t> {};
+
+template <>
+struct parley::label_id<Query> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<Quit> : std::integral_constant<std::uint64_t, 2> {};
+template <>
+struct parley::label_id<Welcome> : std::integral_constant<std::uint64_t, 3> {};
+template <>
+struct parley::label_id<Denied> : std::integral_constant<std::uint64_t, 4> {};
+template <>
+struct parley::label_id<Legacy> : std::integral_constant<std::uint64_t, 5> {};
+template <>
+struct parley::label_id<Ping> : std::integral_constant<std::uint64_t, 6> {};
+template <>
+struct parley::label_id<Pong> : std::integral_constant<std::uint64_t, 7> {};
+template <>
+struct parley::label_id<Extra> : std::integral_constant<std::uint64_t, 8> {};
+
 // User-asserted wire relation: std::string and
 // std::vector<uint8_t> share the length-prefixed byte
 // encoding and both decoders are total, so this test
@@ -279,10 +305,92 @@ static_assert(parley::subtype_result_t<C1, C1>::kind ==
                   subtype_fail_kind::none,
               "success record kind");
 
+// --- fingerprints --------------------------------------------------------
+//
+// Pinned values: a change in the canonical encoding (or a
+// compiler/platform drift) fails these asserts on every CI
+// configuration.
+
+using parley::protocol_fingerprint_v;
+
+static_assert(protocol_fingerprint_v<parley::end> == 0xaf63bd4c8601b7dfull,
+              "fingerprint pin: end");
+static_assert(protocol_fingerprint_v<parley::send<std::int32_t>> ==
+                  0x417a1f646119893aull,
+              "fingerprint pin: send<int32_t>");
+static_assert(protocol_fingerprint_v<C1> == 0x3efde939a0d085feull,
+              "fingerprint pin: C1");
+static_assert(protocol_fingerprint_v<parley::dual_t<C1>> ==
+                  0x9721fd54a6597015ull,
+              "fingerprint pin: dual<C1>");
+static_assert(protocol_fingerprint_v<LoopWide> == 0x151bf59348641d09ull,
+              "fingerprint pin: LoopWide");
+static_assert(protocol_fingerprint_v<parley::select<
+                  parley::branch<Query, parley::send<Request>>>> ==
+                  0xc0fb4f629cdf5241ull,
+              "fingerprint pin: select<Query>");
+static_assert(protocol_fingerprint_v<parley::select<
+                  parley::branch<Ping, parley::send<Request>>>> ==
+                  0x97b012a3d28ad9f6ull,
+              "fingerprint pin: select<Ping>");
+
+// Directional: dual fingerprints differ, and duality is an
+// involution at the fingerprint level.
+static_assert(protocol_fingerprint_v<C1> !=
+                  protocol_fingerprint_v<parley::dual_t<C1>>,
+              "fingerprints are directional");
+static_assert(protocol_fingerprint_v<parley::dual_t<parley::dual_t<C1>>> ==
+                  protocol_fingerprint_v<C1>,
+              "dual involution at fingerprint level");
+
+// Alpha-renamed binders fingerprint equally (de Bruijn).
+using LoopWide2 = parley::rec<
+    Loop2, parley::select<
+               parley::branch<Ping, parley::send<Request, parley::var<Loop2>>>,
+               parley::branch<Pong, parley::end>>>;
+static_assert(protocol_fingerprint_v<LoopWide2> ==
+                  protocol_fingerprint_v<LoopWide>,
+              "alpha-invariant fingerprints");
+
+// seq fingerprints as its expansion.
+static_assert(protocol_fingerprint_v<parley::seq<parley::send<std::int32_t>,
+                                                 parley::recv<std::string>>> ==
+                  protocol_fingerprint_v<parley::send<
+                      std::int32_t, parley::recv<std::string, parley::end>>>,
+              "seq fingerprints as its expansion");
+
+// Payload tags distinguish encodings that must not be
+// confused on the wire.
+static_assert(parley::payload_tag_v<std::string> !=
+                  parley::payload_tag_v<std::vector<std::uint8_t>>,
+              "string and byte-vector tags differ");
+static_assert(parley::payload_tag_v<std::int32_t> !=
+                  parley::payload_tag_v<std::uint32_t>,
+              "signed and unsigned tags differ");
+static_assert(parley::payload_tag_v<char> ==
+                  parley::payload_tag_v<signed char>,
+              "char tag is signedness-independent");
+
+// Documented limits, pinned so they cannot change silently:
+// distinct enums with the same underlying type share a tag
+// unless payload_tag is specialized; labels without a
+// label_id specialization are indistinguishable.
+enum class OtherColor : std::uint8_t { a, b };
+static_assert(parley::payload_tag_v<Color> ==
+                  parley::payload_tag_v<OtherColor>,
+              "same-underlying enums share a tag by default");
+
+struct UnnumberedA {};
+struct UnnumberedB {};
+static_assert(protocol_fingerprint_v<parley::select<
+                  parley::branch<UnnumberedA, parley::end>>> ==
+                  protocol_fingerprint_v<parley::select<
+                      parley::branch<UnnumberedB, parley::end>>>,
+              "labels without label_id collide by default");
+
 }  // namespace
 
-TEST(Subtyping, AssertSubtypeAcceptsValidPairs) {
-    parley::assert_subtype<C2, C1>();
+TEST(Subtyping, AssertSubtypeAcceptsValidPairs) {    parley::assert_subtype<C2, C1>();
     parley::assert_subtype<C3, C1>();
     parley::assert_wire_compatible<C2, C1>();
     parley::assert_wire_compatible<C3, C1>();

@@ -16,6 +16,7 @@
 #include <parley/outcome.hxx>
 #include <parley/protocol.hxx>
 #include <parley/subtyping.hxx>
+#include <parley/fingerprint.hxx>
 #include <parley/result.hxx>
 #include <parley/flow.hxx>
 #include <parley/framing.hxx>
