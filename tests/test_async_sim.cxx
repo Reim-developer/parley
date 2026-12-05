@@ -591,4 +591,280 @@ TEST(AsyncSim, CancellationUnderLatency) {
     EXPECT_EQ(o.hash, 0xe28feece710aa1f8ull);
 }
 
+// --- handshake under chaos ---------------------------------
+//
+// A v2 client (predecessor v1) handshakes with a v1
+// server over the lossy link and runs query rounds; a
+// mismatched pair fails both handshakes with
+// protocol_mismatch and exchanges no session bytes.
+
+struct Welcome {};
+struct Denied {};
+struct Legacy {};
+struct Query {};
+struct Quit {};
+
+struct AuthMsg {
+    std::uint32_t token = 0;
+};
+struct Request {
+    std::uint32_t n = 0;
+};
+struct Response {
+    std::uint32_t n = 0;
+};
+
+}  // namespace
+
+template <>
+struct parley::codec<AuthMsg>
+    : parley::struct_codec<AuthMsg, &AuthMsg::token> {};
+template <>
+struct parley::codec<Request> : parley::struct_codec<Request, &Request::n> {};
+template <>
+struct parley::codec<Response>
+    : parley::struct_codec<Response, &Response::n> {};
+
+template <>
+struct parley::payload_tag<AuthMsg>
+    : parley::field_tags<std::uint32_t> {};
+template <>
+struct parley::payload_tag<Request>
+    : parley::field_tags<std::uint32_t> {};
+template <>
+struct parley::payload_tag<Response>
+    : parley::field_tags<std::uint32_t> {};
+
+template <>
+struct parley::label_id<Welcome> : std::integral_constant<std::uint64_t, 3> {};
+template <>
+struct parley::label_id<Denied> : std::integral_constant<std::uint64_t, 4> {};
+template <>
+struct parley::label_id<Query> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<Quit> : std::integral_constant<std::uint64_t, 2> {};
+template <>
+struct parley::label_id<Legacy> : std::integral_constant<std::uint64_t, 5> {};
+
+namespace {
+
+using hs_query_loop = parley::rec<
+    Loop, parley::select<
+              parley::branch<Query, parley::seq<parley::send<Request>,
+                                                parley::recv<Response>,
+                                                parley::var<Loop>>>,
+              parley::branch<Quit, parley::end>>>;
+
+using hs_v1 = parley::send<
+    AuthMsg, parley::offer<parley::branch<Welcome, hs_query_loop>,
+                           parley::branch<Denied, parley::end>>>;
+
+using hs_v2 = parley::send<
+    AuthMsg, parley::offer<parley::branch<Welcome, hs_query_loop>,
+                           parley::branch<Denied, parley::end>,
+                           parley::branch<Legacy, parley::end>>>;
+
+using hs_other = parley::send<Request, parley::recv<Response>>;
+
+}  // namespace
+
+template <>
+struct parley::predecessor<hs_v2> {
+    using type = hs_v1;
+};
+
+namespace {
+
+using hs_server_ep =
+    parley::async_endpoint<parley::dual_t<hs_v1>, sim_tcp_transport>;
+using hs_client_ep = parley::async_endpoint<hs_v2, sim_tcp_transport>;
+using hs_other_ep = parley::async_endpoint<hs_other, sim_tcp_transport>;
+
+using hs_server_auth_ep = parley::detail::co_flow_next_ep<hs_server_ep>;
+using hs_server_loop_ep =
+    parley::detail::co_flow_branch_ep<hs_server_auth_ep, Welcome>;
+using hs_server_query_ep =
+    parley::detail::co_flow_branch_ep<hs_server_loop_ep, Query>;
+using hs_server_quit_ep =
+    parley::detail::co_flow_branch_ep<hs_server_loop_ep, Quit>;
+using hs_server_query_after_recv_ep =
+    parley::detail::co_flow_next_ep<hs_server_query_ep>;
+using hs_server_query_after_send_ep =
+    parley::detail::co_flow_next_ep<hs_server_query_after_recv_ep>;
+
+static_assert(
+    std::is_same_v<hs_server_query_after_send_ep, hs_server_loop_ep>);
+
+using hs_server_outcome =
+    parley::loop_outcome<hs_server_loop_ep, std::uint32_t>;
+
+parley::task<parley::result<hs_server_outcome>> hs_server_on_query(
+    hs_server_query_ep ep) {
+    auto req = co_await parley::co_flow(std::move(ep)).recv();
+    if (!req) co_return req.error_info();
+    auto sent = co_await parley::co_flow(std::move(req).value().next)
+                    .send(Response{req.value().msg.n + 1});
+    if (!sent) co_return sent.error_info();
+    co_return parley::again(std::move(sent).value());
+}
+
+parley::task<parley::result<hs_server_outcome>> hs_server_on_quit(
+    hs_server_quit_ep) {
+    co_return parley::done(std::uint32_t{0});
+}
+
+parley::task<parley::result<hs_server_outcome>> hs_server_loop_body(
+    hs_server_loop_ep ep) {
+    co_return co_await parley::co_flow(std::move(ep)).match(
+        parley::handler<Query>(hs_server_on_query),
+        parley::handler<Quit>(hs_server_on_quit));
+}
+
+parley::task<parley::result<std::uint32_t>> run_hs_server(
+    sim_tcp_transport transport) {
+    auto ep = co_await parley::co_handshake<parley::dual_t<hs_v1>>(
+        std::move(transport));
+    if (!ep) co_return ep.error_info();
+    auto auth = co_await parley::co_flow(std::move(ep).value()).recv();
+    if (!auth) co_return auth.error_info();
+    auto welcomed = co_await parley::co_flow(std::move(auth).value().next)
+                        .select(Welcome{});
+    if (!welcomed) co_return welcomed.error_info();
+    co_return co_await parley::co_loop(std::move(welcomed).value(),
+                                       hs_server_loop_body);
+}
+
+using hs_client_auth_ep = parley::detail::co_flow_next_ep<hs_client_ep>;
+using hs_client_welcome_ep =
+    parley::detail::co_flow_branch_ep<hs_client_auth_ep, Welcome>;
+using hs_client_denied_ep =
+    parley::detail::co_flow_branch_ep<hs_client_auth_ep, Denied>;
+using hs_client_legacy_ep =
+    parley::detail::co_flow_branch_ep<hs_client_auth_ep, Legacy>;
+
+parley::task<parley::result<std::uint32_t>> hs_client_on_welcome(
+    hs_client_welcome_ep ep) {
+    std::uint32_t last = 0;
+    for (std::uint32_t i = 0; i < 5; ++i) {
+        auto resp = co_await parley::co_flow(std::move(ep))
+                        .select(Query{})
+                        .send(Request{i})
+                        .recv();
+        if (!resp) co_return resp.error_info();
+        last = resp.value().msg.n;
+        ep = std::move(resp).value().next;
+    }
+    auto quit = co_await parley::co_flow(std::move(ep)).select(Quit{});
+    if (!quit) co_return quit.error_info();
+    co_return last;
+}
+
+parley::task<parley::result<std::uint32_t>> hs_client_on_denied(
+    hs_client_denied_ep) {
+    co_return parley::error::protocol_violation;
+}
+
+parley::task<parley::result<std::uint32_t>> hs_client_on_legacy(
+    hs_client_legacy_ep) {
+    co_return parley::error::protocol_violation;
+}
+
+parley::task<parley::result<std::uint32_t>> run_hs_client(
+    sim_tcp_transport transport) {
+    auto ep = co_await parley::co_handshake<hs_v2>(std::move(transport));
+    if (!ep) co_return ep.error_info();
+    auto sent = co_await parley::co_flow(std::move(ep).value())
+                    .send(AuthMsg{42});
+    if (!sent) co_return sent.error_info();
+    co_return co_await parley::co_flow(std::move(sent).value()).match(
+        parley::handler<Welcome>(hs_client_on_welcome),
+        parley::handler<Denied>(hs_client_on_denied),
+        parley::handler<Legacy>(hs_client_on_legacy));
+}
+
+outcome handshake_chaos(std::uint64_t seed) {
+    env e(seed,
+          simulnetx::link_config{.latency = 25ms,
+                                 .jitter = 30ms,
+                                 .loss_rate = 0.05,
+                                 .dup_rate = 0.01,
+                                 .reorder_rate = 0.20});
+    auto sockets = connect_pair(e);
+    EXPECT_TRUE(sockets.has_value()) << "handshake: connect";
+    if (!sockets) return finish_outcome(e, false);
+
+    auto server = run_hs_server(
+        sim_tcp_transport{std::move(sockets->second)});
+    auto client = run_hs_client(
+        sim_tcp_transport{std::move(sockets->first)});
+    server.start();
+    client.start();
+    const bool done = drive_until(
+        e.net, [&] { return server.done() && client.done(); },
+        e.net.now() + 120s);
+    EXPECT_TRUE(done) << "handshake: both tasks finish before deadline";
+    if (!done) return finish_outcome(e, false);
+
+    auto server_result = take_result(server, "handshake server");
+    auto client_result = take_result(client, "handshake client");
+    const bool ok = server_result && *server_result && client_result &&
+                    *client_result && client_result->value() == 5;
+    EXPECT_TRUE(ok) << "handshake: skew session completes with value 5";
+    return finish_outcome(e, ok);
+}
+
+TEST(AsyncSim, HandshakeUnderChaos) {
+    const outcome o = handshake_chaos(42);
+    ASSERT_TRUE(o.ok);
+    EXPECT_EQ(o.hash, 0xcaad8a946d1ad6bcull);
+}
+
+parley::task<parley::result<std::uint32_t>> run_hs_other_client(
+    sim_tcp_transport transport) {
+    auto ep = co_await parley::co_handshake<hs_other>(std::move(transport));
+    if (!ep) co_return ep.error_info();
+    co_return std::uint32_t{0};
+}
+
+outcome handshake_mismatch_chaos(std::uint64_t seed) {
+    env e(seed,
+          simulnetx::link_config{.latency = 25ms,
+                                 .jitter = 30ms,
+                                 .loss_rate = 0.05,
+                                 .reorder_rate = 0.20});
+    auto sockets = connect_pair(e);
+    EXPECT_TRUE(sockets.has_value()) << "handshake_mismatch: connect";
+    if (!sockets) return finish_outcome(e, false);
+
+    auto server = run_hs_server(
+        sim_tcp_transport{std::move(sockets->second)});
+    auto client = run_hs_other_client(
+        sim_tcp_transport{std::move(sockets->first)});
+    server.start();
+    client.start();
+    const bool done = drive_until(
+        e.net, [&] { return server.done() && client.done(); },
+        e.net.now() + 120s);
+    EXPECT_TRUE(done) << "handshake_mismatch: both tasks finish";
+    if (!done) return finish_outcome(e, false);
+
+    auto server_result = take_result(server, "handshake_mismatch server");
+    auto client_result = take_result(client, "handshake_mismatch client");
+    const bool ok = server_result && !*server_result &&
+                    server_result->error() ==
+                        parley::error::protocol_mismatch &&
+                    client_result && !*client_result &&
+                    client_result->error() ==
+                        parley::error::protocol_mismatch;
+    EXPECT_TRUE(ok)
+        << "handshake_mismatch: both sides protocol_mismatch";
+    return finish_outcome(e, ok);
+}
+
+TEST(AsyncSim, HandshakeMismatchUnderChaos) {
+    const outcome o = handshake_mismatch_chaos(42);
+    ASSERT_TRUE(o.ok);
+    EXPECT_EQ(o.hash, 0x0b5f7fae8bf63726ull);
+}
+
 }  // namespace
