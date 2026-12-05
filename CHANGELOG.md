@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+Protocol subtyping and version handshake. No breaking
+changes; framing and existing diagnostics are unchanged.
+The license change below takes effect with this
+release.
 
 Build system:
 
@@ -22,13 +27,6 @@ Build system:
   handshake acceptance check, and C++17-illegal
   structured-binding captures in the handshake tests
   and the protocol_evolution example.
-
-## 0.5.0
-
-Protocol subtyping and version handshake. No breaking
-changes; framing and existing diagnostics are unchanged.
-The license change below takes effect with this
-release.
 
 Added:
 
