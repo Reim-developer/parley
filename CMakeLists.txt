@@ -311,7 +311,7 @@ endif()
 
 if(PARLEY_BUILD_EXAMPLES)
     find_package(Threads REQUIRED)
-    set(PARLEY_EXAMPLE_LIST auth_query ping_pong file_transfer order_protocol mp_auth_log mp_trade mp_two_phase flow_tour)
+    set(PARLEY_EXAMPLE_LIST auth_query ping_pong file_transfer order_protocol mp_auth_log mp_trade mp_two_phase flow_tour protocol_evolution)
     # Async examples require C++20 coroutines.
     if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
         list(APPEND PARLEY_EXAMPLE_LIST async_ping_pong async_file_transfer)
