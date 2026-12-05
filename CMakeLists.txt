@@ -251,6 +251,45 @@ if(PARLEY_BUILD_EXAMPLES)
                 COMMAND parley_example_${PARLEY_EXAMPLE})
         endif()
     endforeach()
+
+    # The Asio adapter example fetches standalone Asio
+    # and is off by default, so the library and the other
+    # examples build without it.
+    option(PARLEY_BUILD_ASIO_EXAMPLE
+        "Build the Asio adapter example (fetches standalone Asio)" OFF)
+    if(PARLEY_BUILD_ASIO_EXAMPLE AND CMAKE_CXX_STANDARD AND
+       CMAKE_CXX_STANDARD GREATER_EQUAL 20)
+        include(FetchContent)
+        FetchContent_Declare(asio
+            URL https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-1-32-0.tar.gz)
+        FetchContent_MakeAvailable(asio)
+        add_executable(parley_example_async_asio_ping_pong
+            examples/async_asio_ping_pong.cxx)
+        target_link_libraries(parley_example_async_asio_ping_pong
+            PRIVATE parley Threads::Threads)
+        target_include_directories(parley_example_async_asio_ping_pong
+            PRIVATE ${asio_SOURCE_DIR}/asio/include)
+        target_compile_definitions(parley_example_async_asio_ping_pong
+            PRIVATE ASIO_STANDALONE)
+        if(WIN32)
+            target_compile_definitions(
+                parley_example_async_asio_ping_pong
+                PRIVATE _WIN32_WINNT=0x0601)
+            target_link_libraries(parley_example_async_asio_ping_pong
+                PRIVATE ws2_32 mswsock)
+        endif()
+        if(MSVC)
+            target_compile_options(parley_example_async_asio_ping_pong
+                PRIVATE /W4 /WX)
+        else()
+            target_compile_options(parley_example_async_asio_ping_pong
+                PRIVATE -Wall -Wextra -Werror)
+        endif()
+        if(PARLEY_BUILD_TESTS)
+            add_test(NAME example_async_asio_ping_pong
+                COMMAND parley_example_async_asio_ping_pong)
+        endif()
+    endif()
 endif()
 
 if(PARLEY_INSTALL)
