@@ -260,8 +260,10 @@ TEST(AsyncMatchLoop, CoMatchVoidHandlers) {
         parley::branch<Stop, parley::end>>;
     auto [b, a] = parley::async_memory_pair<parley::dual_t<proto>>();
     int seen = 0;
-    auto server = [&seen](parley::async_endpoint<
-                          proto, parley::async_memory_transport> ep)
+    // Named lambda: a coroutine lambda's captures must
+    // outlive the task it creates.
+    auto server_fn = [&seen](parley::async_endpoint<
+                             proto, parley::async_memory_transport> ep)
         -> parley::task<parley::result<void>> {
         co_return co_await std::move(ep).co_match(parley::overloaded{
             parley::handler<More>(
@@ -271,7 +273,8 @@ TEST(AsyncMatchLoop, CoMatchVoidHandlers) {
                     co_return;
                 }),
             parley::handler<Stop>([&seen](auto&&) { seen = -1; })});
-    }(std::move(b));
+    };
+    auto server = server_fn(std::move(b));
     server.start();
     auto client = [](parley::async_endpoint<parley::dual_t<proto>,
                                             parley::async_memory_transport>
@@ -1153,7 +1156,9 @@ TEST(AsyncEquivalence, SyncAndAsyncTranscriptsMatch) {
     std::vector<std::uint32_t> async_transcript;
     {
         auto [server, client] = parley::async_memory_pair<client_proto>();
-        auto server_task = [&async_transcript](server_ep ep)
+        // Named lambdas: coroutine captures must outlive
+        // the tasks they create.
+        auto server_fn = [&async_transcript](server_ep ep)
             -> parley::task<parley::result<int>> {
             co_return co_await parley::co_loop(
                 std::move(ep),
@@ -1189,9 +1194,10 @@ TEST(AsyncEquivalence, SyncAndAsyncTranscriptsMatch) {
                                     return parley::done(0);
                                 })});
                     }));
-        }(std::move(server));
+        };
+        auto server_task = server_fn(std::move(server));
         server_task.start();
-        auto client_task = [&script](client_ep ep)
+        auto client_fn = [&script](client_ep ep)
             -> parley::task<parley::result<void>> {
             for (const auto& s : script) {
                 if (!s.more) {
@@ -1212,7 +1218,8 @@ TEST(AsyncEquivalence, SyncAndAsyncTranscriptsMatch) {
                 ep = std::move(pong).value().next;
             }
             co_return parley::result<void>{};
-        }(std::move(client));
+        };
+        auto client_task = client_fn(std::move(client));
         auto r = parley::sync_wait(std::move(client_task));
         ASSERT_TRUE(r) << parley::to_string(r.error());
         EXPECT_TRUE(server_task.done());

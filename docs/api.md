@@ -646,6 +646,12 @@ with the destruction: cancel the operation first and
 destroy the task after the completion has run, or keep
 the task alive until the operation completes.
 
+A coroutine lambda's captures must outlive the task the
+lambda creates: the lambda object and anything it
+captures by reference are used through the coroutine
+frame. Bind capturing lambdas to named variables before
+invoking them.
+
 ### task and sync_wait
 
 `parley::task<T>` is a minimal lazy coroutine type: it
