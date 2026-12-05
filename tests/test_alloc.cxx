@@ -269,6 +269,9 @@ TEST(Alloc, AsyncFlowChainDeltaBounded) {
     const std::size_t flow = measure_async_allocs(true, 10);
 #if PARLEY_TEST_ALLOC_COUNTING
     EXPECT_LE(flow - raw, 30u);
+#else
+    (void)raw;
+    (void)flow;
 #endif
 }
 #endif
