@@ -4,10 +4,17 @@
 # is on.
 
 include(FetchContent)
+# DOWNLOAD_EXTRACT_TIMESTAMP requires CMake 3.24.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+    set(PARLEY_FETCHCONTENT_TIMESTAMP_ARG
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+else()
+    set(PARLEY_FETCHCONTENT_TIMESTAMP_ARG "")
+endif()
 FetchContent_Declare(
     googletest
     URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    ${PARLEY_FETCHCONTENT_TIMESTAMP_ARG}
 )
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)

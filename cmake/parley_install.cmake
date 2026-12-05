@@ -4,8 +4,15 @@
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-install(TARGETS parley EXPORT parleyTargets)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.23)
+    # Headers install through the target's HEADERS
+    # file set (see the top-level CMakeLists.txt).
+    install(TARGETS parley EXPORT parleyTargets
+        FILE_SET HEADERS DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+else()
+    install(TARGETS parley EXPORT parleyTargets)
+    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
 install(EXPORT parleyTargets
     FILE parleyTargets.cmake
     NAMESPACE parley::
