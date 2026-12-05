@@ -398,4 +398,197 @@ TEST(AsyncSim, FileTransferChaosDeterminism) {
     EXPECT_GT(c.dropped, 0u) << "determinism: chaos active in seed 43";
 }
 
+// --- node death --------------------------------------------
+//
+// The receiver node crashes mid-transfer. The sender's
+// pending write must fail with an error value once the
+// TCP retransmission budget exhausts (bounded virtual
+// time, no hang). The crashed receiver's pending read
+// completes as closed, so its task also finishes with
+// an error value.
+
+outcome node_death(std::uint64_t seed) {
+    env e(seed,
+          simulnetx::link_config{.latency = 20ms,
+                                 .jitter = 10ms,
+                                 .loss_rate = 0.05,
+                                 .reorder_rate = 0.10});
+    auto sockets = connect_pair(e);
+    EXPECT_TRUE(sockets.has_value()) << "node_death: connect";
+    if (!sockets) return finish_outcome(e, false);
+
+    const blob data = make_payload(256 * 1024);
+    auto receiver = run_file_receiver(
+        file_receiver_ep{sim_tcp_transport{std::move(sockets->second)}});
+    auto sender = run_file_sender(
+        file_sender_ep{sim_tcp_transport{std::move(sockets->first)}},
+        data);
+    receiver.start();
+    sender.start();
+
+    const auto crash_at = e.net.now() + 700ms;
+    e.net.after(700ms, [&e] { e.net.crash(e.b.id()); });
+
+    const bool done = drive_until(
+        e.net, [&] { return receiver.done() && sender.done(); },
+        e.net.now() + 60s);
+    EXPECT_TRUE(done) << "node_death: both tasks finish (no hang)";
+    if (!done) return finish_outcome(e, false);
+    EXPECT_GT(e.net.now(), crash_at) << "node_death: finished after crash";
+    EXPECT_LT(e.net.now(), crash_at + 20s)
+        << "node_death: sender error within bounded virtual time";
+
+    auto received = take_result(receiver, "node_death receiver");
+    auto sent = take_result(sender, "node_death sender");
+    const bool ok = received && sent;
+    EXPECT_TRUE(ok && !*received)
+        << "node_death: receiver result is an error";
+    EXPECT_TRUE(ok && !*sent) << "node_death: sender result is an error";
+    if (ok && !*sent) {
+        EXPECT_EQ(sent->error(), parley::error::transport_error)
+            << "node_death: sender error is transport_error";
+    }
+    if (ok && !*received) {
+        const parley::error err = received->error();
+        EXPECT_TRUE(err == parley::error::peer_closed ||
+                    err == parley::error::truncated_frame ||
+                    err == parley::error::transport_error)
+            << "node_death: receiver error is closed/truncated/transport, "
+               "got "
+            << parley::to_string(err);
+    }
+    return finish_outcome(e, ok && !*received && !*sent);
+}
+
+TEST(AsyncSim, NodeDeath) {
+    const outcome o = node_death(7);
+    ASSERT_TRUE(o.ok);
+    EXPECT_EQ(o.hash, 0xf9b70bad43b2d06aull);
+}
+
+// --- cancellation under latency ----------------------------
+//
+// The server delays its Pong by 2s of virtual time.
+// The client cancels its pending co_recv at 1500ms
+// into the receive: the operation returns
+// error::cancelled at the cancel instant, the endpoint
+// is consumed, and a further operation on it yields
+// error::invalid_state.
+
+struct cancel_observed {
+    parley::error first = parley::error::ok;
+    parley::error second = parley::error::ok;
+    std::int64_t cancelled_at_ms = -1;
+};
+
+struct slow_server_body {
+    simulnetx::network& net;
+
+    parley::task<parley::result<std::uint32_t>> on_more(
+        ping_server_more_ep ep) {
+        auto ping = co_await parley::co_flow(std::move(ep)).recv();
+        if (!ping) co_return ping.error_info();
+        co_await sim_sleep{net, 2s};
+        auto sent = co_await parley::co_flow(std::move(ping).value().next)
+                        .send(Pong{ping.value().msg.n * 10});
+        if (!sent) co_return sent.error_info();
+        co_return std::uint32_t{1};
+    }
+
+    parley::task<parley::result<std::uint32_t>> on_stop(
+        ping_server_stop_ep) {
+        co_return std::uint32_t{0};
+    }
+
+    parley::task<parley::result<std::uint32_t>> run(ping_server_ep ep) {
+        co_return co_await parley::co_flow(std::move(ep)).match(
+            parley::handler<More>(
+                [this](ping_server_more_ep branch) {
+                    return on_more(std::move(branch));
+                }),
+            parley::handler<Stop>(
+                [this](ping_server_stop_ep branch) {
+                    return on_stop(std::move(branch));
+                }));
+    }
+};
+
+parley::task<parley::result<std::uint32_t>> run_slow_server(
+    ping_server_ep ep, simulnetx::network& net) {
+    slow_server_body body{net};
+    co_return co_await body.run(std::move(ep));
+}
+
+parley::task<parley::result<void>> run_cancel_client(
+    ping_client_ep ep, parley::cancellation_token token,
+    simulnetx::network& net, cancel_observed& observed) {
+    auto sent = co_await parley::co_flow(std::move(ep))
+                    .select(More{})
+                    .send(Ping{7});
+    if (!sent) co_return sent.error_info();
+    auto ep2 = std::move(sent).value();
+    auto first = co_await std::move(ep2).co_recv(token);
+    observed.first = first ? parley::error::ok : first.error();
+    observed.cancelled_at_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(net.now())
+            .count();
+    auto second = co_await std::move(ep2).co_recv();
+    observed.second = second ? parley::error::ok : second.error();
+    co_return parley::result<void>{};
+}
+
+outcome cancellation(std::uint64_t seed) {
+    env e(seed, simulnetx::link_config{.latency = 400ms});
+    auto sockets = connect_pair(e);
+    EXPECT_TRUE(sockets.has_value()) << "cancellation: connect";
+    if (!sockets) return finish_outcome(e, false);
+
+    parley::cancellation_source source;
+    cancel_observed observed;
+    auto server = run_slow_server(
+        ping_server_ep{sim_tcp_transport{std::move(sockets->second)}},
+        e.net);
+    auto client = run_cancel_client(
+        ping_client_ep{sim_tcp_transport{std::move(sockets->first)}},
+        source.token(), e.net, observed);
+    server.start();
+    client.start();
+    // Timeline (400ms one-way latency): handshake
+    // completes at 1200ms, the Ping write completes at
+    // 2800ms, the server's Pong would arrive at 4800ms.
+    // Cancelling at 3000ms lands inside the pending
+    // co_recv.
+    const auto cancel_at = e.net.now() + 1800ms;
+    e.net.after(1800ms, [&source] { source.cancel(); });
+
+    const bool done = drive_until(
+        e.net, [&] { return server.done() && client.done(); },
+        e.net.now() + 60s);
+    EXPECT_TRUE(done) << "cancellation: both tasks finish (no hang)";
+    if (!done) return finish_outcome(e, false);
+
+    auto client_result = take_result(client, "cancellation client");
+    auto server_result = take_result(server, "cancellation server");
+    EXPECT_TRUE(client_result && *client_result)
+        << "cancellation: client task completes";
+    EXPECT_EQ(observed.first, parley::error::cancelled)
+        << "cancellation: pending co_recv returns cancelled";
+    EXPECT_EQ(observed.second, parley::error::invalid_state)
+        << "cancellation: consumed endpoint yields invalid_state";
+    const std::int64_t cancel_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(cancel_at)
+            .count();
+    EXPECT_EQ(observed.cancelled_at_ms, cancel_ms)
+        << "cancellation: completes at the cancel instant";
+    return finish_outcome(
+        e, observed.first == parley::error::cancelled &&
+               observed.second == parley::error::invalid_state);
+}
+
+TEST(AsyncSim, CancellationUnderLatency) {
+    const outcome o = cancellation(9);
+    ASSERT_TRUE(o.ok);
+    EXPECT_EQ(o.hash, 0xe28feece710aa1f8ull);
+}
+
 }  // namespace
