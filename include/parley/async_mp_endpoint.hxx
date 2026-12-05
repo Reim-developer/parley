@@ -447,15 +447,8 @@ namespace detail {
 
 struct async_mp_hub_state {
     std::mutex mutex;
-    std::vector<std::vector<byte_queue>> queues;  // [from][to]
+    std::vector<std::vector<async_mailbox>> boxes;  // [to][from]
     std::vector<bool> closed;
-    struct pending {
-        std::uint8_t* buf = nullptr;
-        std::size_t size = 0;
-        std::function<void(recv_outcome)> done;
-        bool active = false;
-    };
-    std::vector<std::vector<pending>> pend;  // [to][from]
 };
 
 }  // namespace detail
@@ -484,7 +477,7 @@ public:
     template <class F>
     void async_send_to(std::size_t role, const std::uint8_t* data,
                        std::size_t size, F&& done) {
-        if (!hub_ || role >= hub_->queues.size()) {
+        if (!hub_ || role >= hub_->boxes.size()) {
             done(false);
             return;
         }
@@ -495,8 +488,8 @@ public:
             std::lock_guard<std::mutex> lock(hub_->mutex);
             if (!hub_->closed[self_]) {
                 sent = true;
-                hub_->queues[self_][role].push(data, size);
-                fire = take_pending_locked(role, self_, outcome);
+                fire = hub_->boxes[role][self_].deliver(data, size,
+                                                        outcome);
             }
         }
         done(sent);
@@ -506,7 +499,7 @@ public:
     template <class F>
     void async_recv_from(std::size_t role, std::uint8_t* data,
                          std::size_t size, F&& done) {
-        if (!hub_ || role >= hub_->queues.size() || size == 0) {
+        if (!hub_ || role >= hub_->boxes.size() || size == 0) {
             done(recv_outcome{recv_status::closed, 0});
             return;
         }
@@ -514,21 +507,8 @@ public:
         bool complete_now = false;
         {
             std::lock_guard<std::mutex> lock(hub_->mutex);
-            if (!hub_->queues[role][self_].empty()) {
-                const std::size_t n =
-                    hub_->queues[role][self_].pop(data, size);
-                outcome = recv_outcome{recv_status::bytes, n};
-                complete_now = true;
-            } else if (hub_->closed[role]) {
-                outcome = recv_outcome{recv_status::closed, 0};
-                complete_now = true;
-            } else {
-                auto& p = hub_->pend[self_][role];
-                p.buf = data;
-                p.size = size;
-                p.done = std::forward<F>(done);
-                p.active = true;
-            }
+            complete_now = hub_->boxes[self_][role].recv(
+                data, size, std::forward<F>(done), outcome);
         }
         if (complete_now) done(outcome);
     }
@@ -538,10 +518,9 @@ public:
         std::vector<std::function<void(recv_outcome)>> fires;
         {
             std::lock_guard<std::mutex> lock(hub_->mutex);
-            for (auto& p : hub_->pend[self_]) {
-                if (p.active) {
-                    fires.push_back(std::move(p.done));
-                    p.active = false;
+            for (auto& box : hub_->boxes[self_]) {
+                if (auto fire = box.abort_pending()) {
+                    fires.push_back(std::move(fire));
                 }
             }
         }
@@ -553,20 +532,22 @@ public:
     void close() {
         if (!hub_) return;
         std::vector<std::function<void(recv_outcome)>> fires;
+        std::vector<recv_outcome> outcomes;
         {
             std::lock_guard<std::mutex> lock(hub_->mutex);
             if (hub_->closed[self_]) return;
             hub_->closed[self_] = true;
-            for (std::size_t to = 0; to < hub_->pend.size(); ++to) {
-                auto& p = hub_->pend[to][self_];
-                if (p.active && hub_->queues[self_][to].empty()) {
-                    fires.push_back(std::move(p.done));
-                    p.active = false;
+            for (std::size_t to = 0; to < hub_->boxes.size(); ++to) {
+                recv_outcome outcome{recv_status::closed, 0};
+                if (auto fire =
+                        hub_->boxes[to][self_].close_sender(outcome)) {
+                    fires.push_back(std::move(fire));
+                    outcomes.push_back(outcome);
                 }
             }
         }
-        for (auto& fire : fires) {
-            fire(recv_outcome{recv_status::closed, 0});
+        for (std::size_t i = 0; i < fires.size(); ++i) {
+            fires[i](outcomes[i]);
         }
     }
 
@@ -579,25 +560,6 @@ private:
                      std::size_t self)
         : hub_(std::move(hub)), self_(self) {}
 
-    // Delivers queued bytes (or closed) to the pending
-    // receive of `to` from `from`; returns its completion
-    // to run unlocked.
-    std::function<void(recv_outcome)> take_pending_locked(
-        std::size_t to, std::size_t from, recv_outcome& outcome) {
-        auto& p = hub_->pend[to][from];
-        if (!p.active) return nullptr;
-        if (!hub_->queues[from][to].empty()) {
-            const std::size_t n = hub_->queues[from][to].pop(p.buf, p.size);
-            outcome = recv_outcome{recv_status::bytes, n};
-        } else if (hub_->closed[from]) {
-            outcome = recv_outcome{recv_status::closed, 0};
-        } else {
-            return nullptr;
-        }
-        p.active = false;
-        return std::move(p.done);
-    }
-
     std::shared_ptr<detail::async_mp_hub_state> hub_;
     std::size_t self_ = 0;
 };
@@ -606,19 +568,16 @@ class async_mp_memory_hub {
 public:
     explicit async_mp_memory_hub(std::size_t role_count)
         : state_(std::make_shared<detail::async_mp_hub_state>()) {
-        state_->queues.assign(role_count,
-                              std::vector<detail::byte_queue>(role_count));
+        state_->boxes.assign(
+            role_count, std::vector<detail::async_mailbox>(role_count));
         state_->closed.assign(role_count, false);
-        state_->pend.assign(
-            role_count,
-            std::vector<detail::async_mp_hub_state::pending>(role_count));
     }
 
     async_mp_channel channel(std::size_t role) {
         return async_mp_channel(state_, role);
     }
 
-    std::size_t role_count() const { return state_->queues.size(); }
+    std::size_t role_count() const { return state_->boxes.size(); }
 
 private:
     std::shared_ptr<detail::async_mp_hub_state> state_;

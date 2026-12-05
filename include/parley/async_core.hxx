@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -549,6 +550,92 @@ auto co_match_run(OfferAwaitable offer_awaitable, Visitor visitor)
         co_return error::invalid_state;
     }
 }
+
+
+// One direction of an in-memory async channel: a byte
+// queue plus at most one pending receive. The owning
+// transport holds the mutex; mailbox methods run under
+// it and return completions for the caller to run
+// unlocked. Completions fire exactly once.
+struct async_mailbox {
+    byte_queue queue;
+    bool sender_closed = false;
+
+    struct pending {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        std::function<void(recv_outcome)> done;
+        bool active = false;
+    };
+    pending pend;
+
+    // Receiver side: completes from queued bytes or
+    // sender closure, else registers the pending
+    // receive (taking ownership of done). Returns true
+    // when outcome is complete.
+    template <class F>
+    bool recv(std::uint8_t* data, std::size_t size, F&& done,
+              recv_outcome& outcome) {
+        if (!queue.empty()) {
+            outcome =
+                recv_outcome{recv_status::bytes, queue.pop(data, size)};
+            return true;
+        }
+        if (sender_closed) {
+            outcome = recv_outcome{recv_status::closed, 0};
+            return true;
+        }
+        pend.buf = data;
+        pend.size = size;
+        pend.done = std::forward<F>(done);
+        pend.active = true;
+        return false;
+    }
+
+    // Sender side: queues bytes and delivers them to a
+    // pending receive when one waits. Returns the
+    // completion to run unlocked, or nullptr.
+    std::function<void(recv_outcome)> deliver(const std::uint8_t* data,
+                                              std::size_t size,
+                                              recv_outcome& outcome) {
+        queue.push(data, size);
+        return take_pending(outcome);
+    }
+
+    // Sender closure: a pending receive completes with
+    // closed once the queue is drained.
+    std::function<void(recv_outcome)> close_sender(
+        recv_outcome& outcome) {
+        sender_closed = true;
+        return take_pending(outcome);
+    }
+
+    // Receiver abort: returns the pending completion,
+    // to run with closed.
+    std::function<void(recv_outcome)> abort_pending() {
+        if (!pend.active) return nullptr;
+        pend.active = false;
+        return std::move(pend.done);
+    }
+
+private:
+    // Delivers queued bytes (or closed) to the pending
+    // receive; returns its completion to run unlocked.
+    std::function<void(recv_outcome)> take_pending(
+        recv_outcome& outcome) {
+        if (!pend.active) return nullptr;
+        if (!queue.empty()) {
+            outcome = recv_outcome{recv_status::bytes,
+                                   queue.pop(pend.buf, pend.size)};
+        } else if (sender_closed) {
+            outcome = recv_outcome{recv_status::closed, 0};
+        } else {
+            return nullptr;
+        }
+        pend.active = false;
+        return std::move(pend.done);
+    }
+};
 
 }  // namespace detail
 

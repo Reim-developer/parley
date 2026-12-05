@@ -376,8 +376,7 @@ public:
             std::lock_guard<std::mutex> lock(state_->mutex);
             if (!state_->closed[side_]) {
                 sent = true;
-                state_->inbox[1 - side_].push(data, size);
-                fire = take_pending_locked(1 - side_, outcome);
+                fire = state_->box[1 - side_].deliver(data, size, outcome);
             }
         }
         done(sent);
@@ -394,20 +393,8 @@ public:
         bool complete_now = false;
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            if (!state_->inbox[side_].empty()) {
-                const std::size_t n =
-                    state_->inbox[side_].pop(data, size);
-                outcome = recv_outcome{recv_status::bytes, n};
-                complete_now = true;
-            } else if (state_->closed[1 - side_]) {
-                outcome = recv_outcome{recv_status::closed, 0};
-                complete_now = true;
-            } else {
-                state_->pending[side_].buf = data;
-                state_->pending[side_].size = size;
-                state_->pending[side_].done = std::forward<F>(done);
-                state_->pending[side_].active = true;
-            }
+            complete_now = state_->box[side_].recv(
+                data, size, std::forward<F>(done), outcome);
         }
         if (complete_now) done(outcome);
     }
@@ -417,10 +404,7 @@ public:
         std::function<void(recv_outcome)> fire;
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            if (state_->pending[side_].active) {
-                fire = std::move(state_->pending[side_].done);
-                state_->pending[side_].active = false;
-            }
+            fire = state_->box[side_].abort_pending();
         }
         if (fire) fire(recv_outcome{recv_status::closed, 0});
     }
@@ -433,45 +417,17 @@ public:
             std::lock_guard<std::mutex> lock(state_->mutex);
             if (state_->closed[side_]) return;
             state_->closed[side_] = true;
-            if (state_->inbox[1 - side_].empty()) {
-                fire = take_pending_locked(1 - side_, outcome);
-            }
+            fire = state_->box[1 - side_].close_sender(outcome);
         }
         if (fire) fire(outcome);
     }
 
 private:
-    struct pending_recv {
-        std::uint8_t* buf = nullptr;
-        std::size_t size = 0;
-        std::function<void(recv_outcome)> done;
-        bool active = false;
-    };
-
     struct state {
         std::mutex mutex;
-        detail::byte_queue inbox[2];
+        detail::async_mailbox box[2];
         bool closed[2] = {false, false};
-        pending_recv pending[2];
     };
-
-    // Delivers queued bytes (or closed) to side's pending
-    // receive; returns its completion to run unlocked.
-    std::function<void(recv_outcome)> take_pending_locked(
-        int side, recv_outcome& outcome) {
-        pending_recv& p = state_->pending[side];
-        if (!p.active) return nullptr;
-        if (!state_->inbox[side].empty()) {
-            const std::size_t n = state_->inbox[side].pop(p.buf, p.size);
-            outcome = recv_outcome{recv_status::bytes, n};
-        } else if (state_->closed[1 - side]) {
-            outcome = recv_outcome{recv_status::closed, 0};
-        } else {
-            return nullptr;
-        }
-        p.active = false;
-        return std::move(p.done);
-    }
 
     async_memory_transport(std::shared_ptr<state> s, int side)
         : state_(std::move(s)), side_(side) {}
