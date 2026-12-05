@@ -102,6 +102,13 @@ TEST(AsyncEndpoint, PingPongOverMemoryPair) {
     ASSERT_TRUE(client_result) << parley::to_string(client_result.error());
     EXPECT_EQ(client_result.value(), 1000u);
     ASSERT_TRUE(server_task.done());
+    auto server_result = parley::sync_wait(
+        [](parley::task<parley::result<std::uint32_t>> t)
+            -> parley::task<parley::result<std::uint32_t>> {
+            co_return co_await std::move(t);
+        }(std::move(server_task)));
+    ASSERT_TRUE(server_result) << parley::to_string(server_result.error());
+    EXPECT_EQ(server_result.value(), 1000u);
 }
 
 TEST(AsyncEndpoint, DeadEndpointYieldsInvalidState) {
@@ -147,6 +154,94 @@ TEST(AsyncEndpoint, SingleSendRecv) {
     ASSERT_TRUE(r) << parley::to_string(r.error());
     EXPECT_EQ(r.value(), 42u);
     EXPECT_TRUE(peer_task.done());
+}
+
+TEST(AsyncMatchLoop, CoLoopWithCoMatch) {
+    auto [server, client] = parley::async_memory_pair<client_proto>();
+    auto server_task = [](server_ep ep)
+        -> parley::task<parley::result<std::uint32_t>> {
+        co_return co_await parley::co_loop(
+            std::move(ep),
+            parley::co_body<std::uint32_t>([](auto&& ep)
+                                               -> parley::task<
+                                                   parley::result<
+                                                       parley::loop_outcome<
+                                                           server_ep,
+                                                           std::uint32_t>>> {
+                co_return co_await std::move(ep).co_match(
+                    parley::overloaded{
+                        parley::handler<More>(
+                            [](auto&& o)
+                                -> parley::task<parley::result<
+                                    parley::loop_outcome<server_ep,
+                                                         std::uint32_t>>> {
+                                auto ping =
+                                    co_await std::move(o).co_recv();
+                                if (!ping) co_return ping.error_info();
+                                auto pong = co_await std::move(ping)
+                                                .value()
+                                                .next.co_send(Pong{
+                                                    ping.value().msg.n + 1});
+                                if (!pong) co_return pong.error_info();
+                                co_return parley::again(
+                                    std::move(pong).value());
+                            }),
+                        parley::handler<Stop>([](auto&&) {
+                            return parley::done(std::uint32_t{77});
+                        })});
+            }));
+    }(std::move(server));
+    server_task.start();
+    auto client_result =
+        parley::sync_wait(run_client(std::move(client), 1000));
+    ASSERT_TRUE(client_result) << parley::to_string(client_result.error());
+    EXPECT_EQ(client_result.value(), 1000u);
+    ASSERT_TRUE(server_task.done());
+    auto server_result = parley::sync_wait(
+        [](parley::task<parley::result<std::uint32_t>> t)
+            -> parley::task<parley::result<std::uint32_t>> {
+            co_return co_await std::move(t);
+        }(std::move(server_task)));
+    ASSERT_TRUE(server_result) << parley::to_string(server_result.error());
+    EXPECT_EQ(server_result.value(), 77u);
+}
+
+TEST(AsyncMatchLoop, CoMatchGenericVisitorAndFlatten) {
+    using proto = parley::offer<
+        parley::branch<More, parley::recv<Ping>>,
+        parley::branch<Stop, parley::end>>;
+    auto [b, a] = parley::async_memory_pair<parley::dual_t<proto>>();
+    // a: dual of proto = select<...>; b: proto (offer side).
+    auto server = [](parley::async_endpoint<proto,
+                                            parley::async_memory_transport>
+                         ep) -> parley::task<parley::result<int>> {
+        co_return co_await std::move(ep).co_match([](auto&& alt)
+                                                      -> parley::task<
+                                                          parley::result<
+                                                              int>> {
+            using Alt = std::decay_t<decltype(alt)>;
+            if constexpr (std::is_same_v<typename Alt::label, More>) {
+                auto ping = co_await std::move(alt.endpoint).co_recv();
+                if (!ping) co_return ping.error_info();
+                co_return static_cast<int>(ping.value().msg.n);
+            } else {
+                co_return -1;
+            }
+        });
+    }(std::move(b));
+    server.start();
+    auto client = [](parley::async_endpoint<parley::dual_t<proto>,
+                                            parley::async_memory_transport>
+                         ep) -> parley::task<parley::result<void>> {
+        auto sel = co_await std::move(ep).co_select(More{});
+        if (!sel) co_return sel.error_info();
+        auto sent = co_await std::move(sel).value().co_send(Ping{5});
+        if (!sent) co_return sent.error_info();
+        co_return parley::result<void>{};
+    }(std::move(a));
+    auto r = parley::sync_wait(std::move(client));
+    ASSERT_TRUE(r) << parley::to_string(r.error());
+    ASSERT_TRUE(server.done());
 }
 
 TEST(AsyncTask, SyncWaitRethrows) {
