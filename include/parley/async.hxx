@@ -287,6 +287,9 @@ struct task_sync_state {
     std::mutex mutex;
     std::condition_variable cv;
     bool done = false;
+    // Atomic mirror of `done` so task::done() is safe to
+    // call from any thread while the coroutine runs.
+    std::atomic<bool> finished{false};
 };
 
 template <class T>
@@ -316,6 +319,8 @@ struct task_final_awaiter {
                 std::lock_guard<std::mutex> lock(promise.sync->mutex);
                 promise.sync->done = true;
             }
+            promise.sync->finished.store(true,
+                                         std::memory_order_release);
             promise.sync->cv.notify_all();
         }
         if (promise.continuation) return promise.continuation;
@@ -348,14 +353,20 @@ public:
 
     task() = default;
 
-    explicit task(std::coroutine_handle<promise_type> h) noexcept : h_(h) {}
+    explicit task(std::coroutine_handle<promise_type> h)
+        : h_(h), sync_(std::make_shared<detail::task_sync_state>()) {
+        h_.promise().sync = sync_;
+    }
 
-    task(task&& other) noexcept : h_(std::exchange(other.h_, {})) {}
+    task(task&& other) noexcept
+        : h_(std::exchange(other.h_, {})),
+          sync_(std::move(other.sync_)) {}
 
     task& operator=(task&& other) noexcept {
         if (this != &other) {
             if (h_) h_.destroy();
             h_ = std::exchange(other.h_, {});
+            sync_ = std::move(other.sync_);
         }
         return *this;
     }
@@ -367,11 +378,15 @@ public:
         if (h_) h_.destroy();
     }
 
-    bool done() const noexcept { return !h_ || h_.done(); }
+    // Safe to call from any thread.
+    bool done() const noexcept {
+        return !h_ ||
+               sync_->finished.load(std::memory_order_acquire);
+    }
 
     // Starts the coroutine if it has not run yet.
     void start() {
-        if (h_ && !h_.done()) h_.resume();
+        if (h_ && !done()) h_.resume();
     }
 
     bool await_ready() const noexcept { return done(); }
@@ -394,6 +409,7 @@ private:
     friend U sync_wait(task<U>&&);
 
     std::coroutine_handle<promise_type> h_{};
+    std::shared_ptr<detail::task_sync_state> sync_;
 };
 
 template <>
@@ -412,14 +428,20 @@ public:
 
     task() = default;
 
-    explicit task(std::coroutine_handle<promise_type> h) noexcept : h_(h) {}
+    explicit task(std::coroutine_handle<promise_type> h)
+        : h_(h), sync_(std::make_shared<detail::task_sync_state>()) {
+        h_.promise().sync = sync_;
+    }
 
-    task(task&& other) noexcept : h_(std::exchange(other.h_, {})) {}
+    task(task&& other) noexcept
+        : h_(std::exchange(other.h_, {})),
+          sync_(std::move(other.sync_)) {}
 
     task& operator=(task&& other) noexcept {
         if (this != &other) {
             if (h_) h_.destroy();
             h_ = std::exchange(other.h_, {});
+            sync_ = std::move(other.sync_);
         }
         return *this;
     }
@@ -431,10 +453,14 @@ public:
         if (h_) h_.destroy();
     }
 
-    bool done() const noexcept { return !h_ || h_.done(); }
+    // Safe to call from any thread.
+    bool done() const noexcept {
+        return !h_ ||
+               sync_->finished.load(std::memory_order_acquire);
+    }
 
     void start() {
-        if (h_ && !h_.done()) h_.resume();
+        if (h_ && !done()) h_.resume();
     }
 
     bool await_ready() const noexcept { return done(); }
@@ -455,6 +481,7 @@ private:
     friend void sync_wait(task<void>&&);
 
     std::coroutine_handle<promise_type> h_{};
+    std::shared_ptr<detail::task_sync_state> sync_;
 };
 
 // Starts the task and blocks the calling thread until it
@@ -464,8 +491,7 @@ private:
 // itself pumps nothing.
 template <class T>
 T sync_wait(task<T>&& t) {
-    auto sync = std::make_shared<detail::task_sync_state>();
-    t.h_.promise().sync = sync;
+    auto sync = t.sync_;
     t.start();
     {
         std::unique_lock<std::mutex> lock(sync->mutex);
@@ -475,8 +501,7 @@ T sync_wait(task<T>&& t) {
 }
 
 inline void sync_wait(task<void>&& t) {
-    auto sync = std::make_shared<detail::task_sync_state>();
-    t.h_.promise().sync = sync;
+    auto sync = t.sync_;
     t.start();
     std::unique_lock<std::mutex> lock(sync->mutex);
     sync->cv.wait(lock, [&] { return sync->done; });
