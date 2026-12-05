@@ -252,39 +252,6 @@ struct make_offered<offer<B...>, Transport, MaxFrame> {
     }
 };
 
-// match() support: every branch must be handled, all handlers
-// must agree on the return type. invoke_result_t on a
-// non-callable branch is a hard error on some compilers,
-// which would bury the curated static_asserts in match();
-// safe_invoke_result yields void instead so the asserts
-// are the diagnostic.
-template <class V, class A, class = void>
-struct safe_invoke_result {
-    using type = void;
-};
-
-template <class V, class A>
-struct safe_invoke_result<V, A, std::void_t<detail::call_result_t<V, A>>> {
-    using type = detail::call_result_t<V, A>;
-};
-
-template <class V, class A>
-using safe_invoke_result_t = typename safe_invoke_result<V, A>::type;
-
-// match() flattens handlers returning result<U>: the match
-// itself returns result<U> and handler errors propagate.
-template <class T>
-struct result_value {
-    using type = T;
-    static constexpr bool is_result = false;
-};
-
-template <class U>
-struct result_value<result<U>> {
-    using type = U;
-    static constexpr bool is_result = true;
-};
-
 // Overload set over tagged handlers for the variadic match.
 template <class... Fs>
 struct overload_set : Fs... {
@@ -302,82 +269,18 @@ struct is_tagged_handler : std::false_type {};
 template <class Label, class F>
 struct is_tagged_handler<tagged_handler<Label, F>> : std::true_type {};
 
-template <class Visitor, class P, class Transport, std::size_t MaxFrame,
-          class... B>
-struct match_traits;
-
-template <class Visitor, class P, class Transport, std::size_t MaxFrame,
-          class B0, class... Rest>
-struct match_traits<Visitor, P, Transport, MaxFrame, B0, Rest...> {
-    using first_alt =
-        offered<typename B0::label,
-                endpoint<typename B0::cont, Transport, MaxFrame>>;
-    using return_type = safe_invoke_result_t<Visitor&, first_alt&&>;
-
-    // Loop-outcome unification: when every handler returns a
-    // loop-shaped value (again/done/loop_outcome/result of
-    // one/error) and the named result types agree, match
-    // returns result<loop_outcome<EP, R>>.
-    using unify = loop_unify<
-        return_type,
-        safe_invoke_result_t<
-            Visitor&,
-            offered<typename Rest::label,
-                    endpoint<typename Rest::cont, Transport,
-                             MaxFrame>>&&>...>;
-    static constexpr bool loop_unified =
-        unify::all_shaped && unify::has_ep && unify::has_r &&
-        !unify::ep_conflict && !unify::r_conflict;
-    static constexpr bool loop_conflict =
-        unify::all_shaped && !unify::ep_conflict && unify::r_conflict;
-    using loop_ep = std::conditional_t<unify::has_ep,
-                                       typename unify::ep_type, endpoint<P, Transport, MaxFrame>>;
-    using loop_r = typename unify::r_type;
-
-    using value_type = std::conditional_t<
-        loop_unified || loop_conflict, loop_outcome<loop_ep, loop_r>,
-        typename result_value<return_type>::type>;
-    static constexpr bool flatten =
-        loop_unified || result_value<return_type>::is_result;
-
-    static constexpr bool all_invocable =
-        std::is_invocable_v<Visitor&, first_alt&&> &&
-        (std::is_invocable_v<
-             Visitor&,
-             offered<typename Rest::label,
-                     endpoint<typename Rest::cont, Transport, MaxFrame>>&&> &&
-         ...);
-
-    static constexpr bool uniform_return =
-        !all_invocable ||
-        (std::is_same_v<
-             return_type,
-             safe_invoke_result_t<
-                 Visitor&,
-                 offered<typename Rest::label,
-                         endpoint<typename Rest::cont, Transport,
-                                  MaxFrame>>&&>> &&
-         ...);
-};
-
 template <class Visitor, class P, class Head, class Transport,
           std::size_t MaxFrame>
-struct match_return {
-    using return_type = void;
-    using value_type = void;
-    static constexpr bool flatten = false;
-    static constexpr bool all_invocable = false;
-    static constexpr bool uniform_return = true;
-    static constexpr bool loop_unified = false;
-    static constexpr bool loop_conflict = false;
-    using loop_ep = endpoint<P, Transport, MaxFrame>;
-    using loop_r = void;
-};
+struct match_return
+    : match_fallback<endpoint<P, Transport, MaxFrame>, false> {};
 
 template <class Visitor, class P, class... B, class Transport,
           std::size_t MaxFrame>
 struct match_return<Visitor, P, offer<B...>, Transport, MaxFrame>
-    : match_traits<Visitor, P, Transport, MaxFrame, B...> {};
+    : match_traits_of<
+          Visitor, invoke_return, endpoint<P, Transport, MaxFrame>,
+          offered<typename B::label,
+                  endpoint<typename B::cont, Transport, MaxFrame>>...> {};
 
 // --- runtime core ---------------------------------------------------
 //
@@ -700,58 +603,8 @@ public:
         using traits = detail::match_return<std::decay_t<Visitor>, P,
                                             detail::head_t<P>, Transport,
                                             MaxFrame>;
-        static_assert(traits::all_invocable,
-                      "parley: offer handler missing: the visitor must be "
-                      "callable with every branch of this offer");
-        static_assert(!traits::loop_conflict,
-                      "parley: loop outcome handlers disagree on the "
-                      "loop result type");
-        static_assert(traits::uniform_return || traits::loop_unified ||
-                          traits::loop_conflict,
-                      "parley: offer handlers must all return the same "
-                      "type");
-        auto offered_r = std::move(*this).offer();
-        if (!offered_r) return offered_r.error_info();
-        // Guarded so a missing or non-uniform handler
-        // reports only the curated asserts above, without
-        // cascading into std::visit instantiation errors.
-        if constexpr (traits::all_invocable &&
-                      (traits::uniform_return || traits::loop_unified) &&
-                      !traits::loop_conflict &&
-                      detail::head_kind_v<P> == detail::head_kind::offer) {
-            if constexpr (traits::loop_unified) {
-                return std::visit(
-                    [&](auto&& alt) {
-                        return detail::to_loop_result<
-                            typename traits::loop_ep,
-                            typename traits::loop_r>(
-                            visitor(std::move(alt)));
-                    },
-                    std::move(offered_r).value());
-            } else
-            if constexpr (std::is_void_v<typename traits::return_type>) {
-                std::visit(
-                    [&](auto&& alt) { visitor(std::move(alt)); },
-                    std::move(offered_r).value());
-                return {};
-            } else if constexpr (traits::flatten) {
-                auto inner = std::visit(
-                    [&](auto&& alt) { return visitor(std::move(alt)); },
-                    std::move(offered_r).value());
-                if (!inner) return inner.error_info();
-                if constexpr (std::is_void_v<typename traits::value_type>) {
-                    return {};
-                } else {
-                    return std::move(inner).value();
-                }
-            } else {
-                return std::visit(
-                    [&](auto&& alt) { return visitor(std::move(alt)); },
-                    std::move(offered_r).value());
-            }
-        } else {
-            return error::invalid_state;
-        }
+        return detail::match_run<traits>(std::move(*this).offer(),
+                                         visitor);
     }
 
     // match() with one tagged handler per branch:

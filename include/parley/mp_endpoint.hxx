@@ -272,79 +272,24 @@ struct make_mp_offered<loffer<From, B...>, G, Role, Transport, MaxFrame> {
     }
 };
 
-// match() traits for mp offers, mirroring the binary ones.
-template <class Visitor, class G, class Role, class Transport,
-          std::size_t MaxFrame, class Local, class... B>
-struct mp_match_traits {
-    using first_branch = typename first_of<B...>::type;
-    using first_alt = mp_offered<
-        typename first_branch::label,
-        mp_endpoint<G, Role, Transport, MaxFrame,
-                    typename first_branch::cont>>;
-    using return_type = safe_invoke_result_t<Visitor&, first_alt&&>;
-
-    using unify = loop_unify<
-        safe_invoke_result_t<
-            Visitor&,
-            mp_offered<typename B::label,
-                       mp_endpoint<G, Role, Transport, MaxFrame,
-                                   typename B::cont>>&&>...>;
-    static constexpr bool loop_unified =
-        unify::all_shaped && unify::has_ep && unify::has_r &&
-        !unify::ep_conflict && !unify::r_conflict;
-    static constexpr bool loop_conflict =
-        unify::all_shaped && !unify::ep_conflict && unify::r_conflict;
-    using loop_ep = std::conditional_t<unify::has_ep,
-                                       typename unify::ep_type, mp_endpoint<G, Role, Transport, MaxFrame, Local>>;
-    using loop_r = typename unify::r_type;
-
-    using value_type = std::conditional_t<
-        loop_unified || loop_conflict, loop_outcome<loop_ep, loop_r>,
-        typename result_value<return_type>::type>;
-    static constexpr bool flatten =
-        loop_unified || result_value<return_type>::is_result;
-
-    static constexpr bool all_invocable =
-        (std::is_invocable_v<
-             Visitor&,
-             mp_offered<typename B::label,
-                        mp_endpoint<G, Role, Transport, MaxFrame,
-                                    typename B::cont>>&&> &&
-         ...);
-
-    static constexpr bool uniform_return =
-        !all_invocable ||
-        (std::is_same_v<
-             return_type,
-             safe_invoke_result_t<
-                 Visitor&,
-                 mp_offered<typename B::label,
-                            mp_endpoint<G, Role, Transport, MaxFrame,
-                                        typename B::cont>>&&>> &&
-         ...);
-};
-
+// match() traits for mp offers, mirroring the binary
+// ones.
 template <class Visitor, class Head, class G, class Role, class Transport,
           std::size_t MaxFrame, class Local>
-struct mp_match_return {
-    using return_type = void;
-    using value_type = void;
-    static constexpr bool flatten = false;
-    // True so only the head-kind assert fires on misuse.
-    static constexpr bool all_invocable = true;
-    static constexpr bool uniform_return = true;
-    static constexpr bool loop_unified = false;
-    static constexpr bool loop_conflict = false;
-    using loop_ep = mp_endpoint<G, Role, Transport, MaxFrame, Local>;
-    using loop_r = void;
-};
+struct mp_match_return
+    : match_fallback<mp_endpoint<G, Role, Transport, MaxFrame, Local>,
+                     true> {};
 
 template <class Visitor, class From, class... B, class G, class Role,
           class Transport, std::size_t MaxFrame, class Local>
 struct mp_match_return<Visitor, loffer<From, B...>, G, Role, Transport,
                        MaxFrame, Local>
-    : mp_match_traits<Visitor, G, Role, Transport, MaxFrame, Local, B...> {
-};
+    : match_traits_of<
+          Visitor, invoke_return,
+          mp_endpoint<G, Role, Transport, MaxFrame, Local>,
+          mp_offered<typename B::label,
+                     mp_endpoint<G, Role, Transport, MaxFrame,
+                                 typename B::cont>>...> {};
 
 }  // namespace detail
 
@@ -566,56 +511,8 @@ public:
                                                detail::lhead_t<Local>, G,
                                                Role, Transport, MaxFrame,
                                                Local>;
-        static_assert(traits::all_invocable,
-                      "parley: offer handler missing: the visitor must "
-                      "be callable with every branch of this offer");
-        static_assert(!traits::loop_conflict,
-                      "parley: loop outcome handlers disagree on the "
-                      "loop result type");
-        static_assert(traits::uniform_return || traits::loop_unified ||
-                          traits::loop_conflict,
-                      "parley: offer handlers must all return the same "
-                      "type");
-        auto offered_r = std::move(*this).offer();
-        if (!offered_r) return offered_r.error_info();
-        if constexpr (traits::all_invocable &&
-                      (traits::uniform_return || traits::loop_unified) &&
-                      !traits::loop_conflict &&
-                      detail::lhead_kind_v<Local> ==
-                          detail::lhead_kind::offer) {
-            if constexpr (traits::loop_unified) {
-                return std::visit(
-                    [&](auto&& alt) {
-                        return detail::to_loop_result<
-                            typename traits::loop_ep,
-                            typename traits::loop_r>(
-                            visitor(std::move(alt)));
-                    },
-                    std::move(offered_r).value());
-            } else
-            if constexpr (std::is_void_v<typename traits::return_type>) {
-                std::visit(
-                    [&](auto&& alt) { visitor(std::move(alt)); },
-                    std::move(offered_r).value());
-                return {};
-            } else if constexpr (traits::flatten) {
-                auto inner = std::visit(
-                    [&](auto&& alt) { return visitor(std::move(alt)); },
-                    std::move(offered_r).value());
-                if (!inner) return inner.error_info();
-                if constexpr (std::is_void_v<typename traits::value_type>) {
-                    return {};
-                } else {
-                    return std::move(inner).value();
-                }
-            } else {
-                return std::visit(
-                    [&](auto&& alt) { return visitor(std::move(alt)); },
-                    std::move(offered_r).value());
-            }
-        } else {
-            return error::invalid_state;
-        }
+        return detail::match_run<traits>(std::move(*this).offer(),
+                                         visitor);
     }
 
     template <class... Hs,
