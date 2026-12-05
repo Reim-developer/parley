@@ -51,6 +51,7 @@ if(PARLEY_BUILD_TESTS)
         tests/test_projection.cxx
         tests/test_mp.cxx
         tests/test_property.cxx
+        tests/test_subtyping.cxx
     )
     # Async tests require C++20 coroutines.
     if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
@@ -74,6 +75,12 @@ if(PARLEY_BUILD_TESTS)
         # /bigobj: the property-test translation unit exceeds
         # the default COFF section limit (C1128).
         target_compile_options(parley_tests PRIVATE /W4 /WX /bigobj)
+        # The subtyping test TU instantiates the subtype
+        # check over many protocol pairs; serialize MSVC
+        # codegen for it, as for the multiparty flow TU.
+        set_source_files_properties(
+            tests/test_subtyping.cxx
+            PROPERTIES COMPILE_OPTIONS "/cgthreads1")
     else()
         target_compile_options(parley_tests PRIVATE -Wall -Wextra -Werror)
     endif()
@@ -230,6 +237,21 @@ if(PARLEY_BUILD_TESTS)
     parley_compile_fail_test(flow_select_unknown_label
         flow_select_unknown_label.cxx
         "parley: select label is not a branch of this protocol choice")
+    parley_compile_fail_test(subtype_offer_missing_label
+        subtype_offer_missing_label.cxx
+        "parley: protocol is not a subtype: an offer branch")
+    parley_compile_fail_test(subtype_select_extra_label
+        subtype_select_extra_label.cxx
+        "parley: protocol is not a subtype: a select branch label")
+    parley_compile_fail_test(subtype_payload_mismatch
+        subtype_payload_mismatch.cxx
+        "parley: protocol is not a subtype: message payload types")
+    parley_compile_fail_test(subtype_recursion_mismatch
+        subtype_recursion_mismatch.cxx
+        "parley: protocol is not a subtype: operation mismatch")
+    parley_compile_fail_test(subtype_index_mismatch
+        subtype_index_mismatch.cxx
+        "parley: protocols are subtypes but not wire-compatible")
 
     # The async header must reject C++17 with its
     # requirement diagnostic, at any project standard.
