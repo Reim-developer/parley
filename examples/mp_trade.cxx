@@ -83,81 +83,93 @@ struct parley::codec<Shipped>
 namespace {
 
 parley::result<int> run_buyer(buyer_ep ep) {
-    auto sent = parley::mp_flow(std::move(ep))
-                    .send_to(Seller{}, Offer{"widget", 90})
-                    .done();
-    if (!sent) return sent.error_info();
-    return std::move(sent).value().match(
-        parley::handler<Accept>([](auto&& ep) -> parley::result<int> {
-            auto step = parley::mp_flow(std::move(ep)).recv_then(
-                Seller{}, [](auto&& receipt) {
-                    std::printf("buyer: receipt for %s, accepted\n",
-                                receipt.msg.item.c_str());
-                    return parley::mp_flow(std::move(receipt.next))
-                        .recv_from(Shipper{});
-                });
-            if (!step) return step.error_info();
-            auto shipped = std::move(step).value();
-            std::printf("buyer: %s shipped, tracking %u\n",
-                        shipped.msg.item.c_str(), shipped.msg.tracking);
-            return 1;
-        }),
-        parley::handler<Reject>([](auto&& ep) -> parley::result<int> {
-            auto step = parley::mp_flow(std::move(ep)).recv_from(Seller{});
-            if (!step) return step.error_info();
-            std::printf("buyer: offer for %s rejected\n",
-                        std::move(step).value().msg.item.c_str());
-            return 0;
-        }));
+    return parley::mp_flow(std::move(ep))
+        .send_to(Seller{}, Offer{"widget", 90})
+        .done()
+        .and_then([](auto&& sent_ep) {
+            return std::move(sent_ep).match(
+                parley::handler<Accept>([](auto&& ep) -> parley::result<int> {
+                    return parley::mp_flow(std::move(ep))
+                        .recv_then(Seller{}, [](auto&& receipt) {
+                            std::printf("buyer: receipt for %s, accepted\n",
+                                        receipt.msg.item.c_str());
+                            return parley::mp_flow(
+                                       std::move(receipt.next))
+                                .recv_from(Shipper{});
+                        })
+                        .to_result()
+                        .transform([](auto&& shipped) {
+                            std::printf("buyer: %s shipped, tracking %u\n",
+                                        shipped.msg.item.c_str(),
+                                        shipped.msg.tracking);
+                            return 1;
+                        });
+                }),
+                parley::handler<Reject>([](auto&& ep) -> parley::result<int> {
+                    return parley::mp_flow(std::move(ep))
+                        .recv_from(Seller{})
+                        .to_result()
+                        .transform([](auto&& receipt) {
+                            std::printf("buyer: offer for %s rejected\n",
+                                        receipt.msg.item.c_str());
+                            return 0;
+                        });
+                }));
+        });
 }
 
 parley::result<int> run_seller(seller_ep ep) {
-    auto offer_step = parley::mp_flow(std::move(ep)).recv_from(Buyer{});
-    if (!offer_step) return offer_step.error_info();
-    auto offer = std::move(offer_step).value();
-    std::printf("seller: offer %u for %s\n", offer.msg.price,
-                offer.msg.item.c_str());
-    const bool accept = offer.msg.price >= 100;
-    auto finish = [accept, item = offer.msg.item](auto&& sel) {
-        return parley::mp_flow(std::move(sel))
-            .send_to(Buyer{}, Receipt{item, accept})
-            .send_to(Shipper{}, ShipNotice{item, accept})
-            .done();
-    };
-    if (accept) {
-        auto sel = parley::mp_flow(std::move(offer.next)).select(Accept{}).done();
-        if (!sel) return sel.error_info();
-        auto done = finish(std::move(sel).value());
-        if (!done) return done.error_info();
-        return 1;
-    }
-    auto sel = parley::mp_flow(std::move(offer.next)).select(Reject{}).done();
-    if (!sel) return sel.error_info();
-    auto done = finish(std::move(sel).value());
-    if (!done) return done.error_info();
-    return 0;
+    return parley::mp_flow(std::move(ep))
+        .recv_from(Buyer{})
+        .to_result()
+        .and_then([](auto&& offer) -> parley::result<int> {
+            std::printf("seller: offer %u for %s\n", offer.msg.price,
+                        offer.msg.item.c_str());
+            const bool accept = offer.msg.price >= 100;
+            auto finish = [accept, item = offer.msg.item](auto&& sel) {
+                return parley::mp_flow(std::move(sel))
+                    .send_to(Buyer{}, Receipt{item, accept})
+                    .send_to(Shipper{}, ShipNotice{item, accept})
+                    .done();
+            };
+            if (accept) {
+                return parley::mp_flow(std::move(offer.next))
+                    .select(Accept{})
+                    .done()
+                    .and_then(finish)
+                    .transform([](auto&&) { return 1; });
+            }
+            return parley::mp_flow(std::move(offer.next))
+                .select(Reject{})
+                .done()
+                .and_then(finish)
+                .transform([](auto&&) { return 0; });
+        });
 }
 
 parley::result<int> run_shipper(shipper_ep ep) {
     return std::move(ep).match(
         parley::handler<Accept>([](auto&& ep) -> parley::result<int> {
-            auto step = parley::mp_flow(std::move(ep)).recv_then(
-                Seller{}, [](auto&& notice) {
+            return parley::mp_flow(std::move(ep))
+                .recv_then(Seller{}, [](auto&& notice) {
                     std::printf("shipper: shipped %s\n",
                                 notice.msg.item.c_str());
                     return parley::mp_flow(std::move(notice.next))
                         .send_to(Buyer{}, Shipped{notice.msg.item, 777})
                         .done();
-                });
-            if (!step) return step.error_info();
-            return 1;
+                })
+                .to_result()
+                .transform([](auto&&) { return 1; });
         }),
         parley::handler<Reject>([](auto&& ep) -> parley::result<int> {
-            auto step = parley::mp_flow(std::move(ep)).recv_from(Seller{});
-            if (!step) return step.error_info();
-            std::printf("shipper: nothing to ship for %s\n",
-                        std::move(step).value().msg.item.c_str());
-            return 0;
+            return parley::mp_flow(std::move(ep))
+                .recv_from(Seller{})
+                .to_result()
+                .transform([](auto&& notice) {
+                    std::printf("shipper: nothing to ship for %s\n",
+                                notice.msg.item.c_str());
+                    return 0;
+                });
         }));
 }
 

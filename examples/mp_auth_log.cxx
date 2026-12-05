@@ -96,15 +96,15 @@ struct parley::codec<LogEntry>
 namespace {
 
 parley::result<int> run_client(client_ep ep) {
-    auto welcomed = parley::mp_flow(std::move(ep))
-                        .send_to(Server{}, Auth{"reim"})
-                        .recv_from(Server{});
-    if (!welcomed) return welcomed.error_info();
-    auto welcome = std::move(welcomed).value();
-    std::printf("client: session %u\n", welcome.msg.session);
     int queries = 0;
-    return parley::loop(
-        std::move(welcome.next),
+    return parley::mp_flow(std::move(ep))
+        .send_to(Server{}, Auth{"reim"})
+        .recv_from(Server{})
+        .to_result()
+        .and_then([&queries](auto&& welcome) -> parley::result<int> {
+            std::printf("client: session %u\n", welcome.msg.session);
+            return parley::loop(
+                std::move(welcome.next),
         parley::body<int>([&queries](auto&& at_select) {
             using loop_ep = std::decay_t<decltype(at_select)>;
             using outcome = parley::loop_outcome<loop_ep, int>;
@@ -133,22 +133,24 @@ parley::result<int> run_client(client_ep ep) {
                     return outcome{parley::again(std::move(next))};
                 })
                 .to_result();
-        }));
+                }));
+        });
 }
 
 parley::result<int> run_server(server_ep ep) {
-    auto welcomed = parley::mp_flow(std::move(ep)).recv_then(
-        Client{}, [](auto&& auth) {
+    int served = 0;
+    return parley::mp_flow(std::move(ep))
+        .recv_then(Client{}, [](auto&& auth) {
             std::printf("server: auth from %s\n", auth.msg.user.c_str());
             return parley::mp_flow(std::move(auth.next))
                 .send_to(Client{}, Welcome{42})
                 .done();
-        });
-    if (!welcomed) return welcomed.error_info();
-    int served = 0;
-    return parley::loop(
-        std::move(welcomed).value(),
-        parley::body<int>([&served](auto&& at_offer) {
+        })
+        .to_result()
+        .and_then([&served](auto&& welcomed) -> parley::result<int> {
+            return parley::loop(
+                std::move(welcomed),
+                parley::body<int>([&served](auto&& at_offer) {
             return std::move(at_offer).match(
                 parley::handler<Query>([&served](auto&& ep) {
                     return parley::mp_flow(std::move(ep))
@@ -178,7 +180,8 @@ parley::result<int> run_server(server_ep ep) {
                                 });
                         });
                 }));
-        }));
+                }));
+        });
 }
 
 parley::result<int> run_logger(logger_ep ep) {

@@ -139,29 +139,36 @@ parley::task<parley::result<blob>> run_receiver(receiver_ep ep) {
             [&received](auto&& ep)
                 -> parley::task<parley::result<
                     parley::loop_outcome<receiver_ep, blob>>> {
-                co_return co_await std::move(ep).co_match(
-                    parley::overloaded{
+                co_return co_await parley::co_flow(std::move(ep))
+                    .match(parley::overloaded{
                         parley::handler<Chunk>(
                             [&received](auto&& o)
                                 -> parley::task<parley::result<
                                     parley::loop_outcome<receiver_ep,
                                                          blob>>> {
-                                auto chunk =
-                                    co_await std::move(o).co_recv();
-                                if (!chunk) co_return chunk.error_info();
-                                received.insert(
-                                    received.end(),
-                                    chunk.value().msg.begin(),
-                                    chunk.value().msg.end());
+                                auto next =
+                                    co_await parley::co_flow(std::move(o))
+                                        .recv_then([&received](auto chunk) {
+                                            received.insert(
+                                                received.end(),
+                                                chunk.msg.begin(),
+                                                chunk.msg.end());
+                                            return parley::result<
+                                                receiver_ep>(
+                                                std::move(chunk.next));
+                                        });
+                                if (!next) co_return next.error_info();
                                 co_return parley::again(
-                                    std::move(chunk).value().next);
+                                    std::move(next).value());
                             }),
                         parley::handler<Finish>(
                             [&received](auto&& o)
                                 -> parley::task<parley::result<
                                     parley::loop_outcome<receiver_ep,
                                                          blob>>> {
-                                auto sum = co_await std::move(o).co_recv();
+                                auto sum = co_await parley::co_flow(
+                                               std::move(o))
+                                               .recv();
                                 if (!sum) co_return sum.error_info();
                                 if (sum.value().msg != checksum(received)) {
                                     co_return parley::error::
@@ -178,16 +185,16 @@ parley::task<parley::result<void>> run_sender(sender_ep ep, blob data) {
     constexpr std::size_t kChunk = 4096;
     for (std::size_t at = 0; at < data.size(); at += kChunk) {
         const std::size_t n = std::min(kChunk, data.size() - at);
-        auto sel = co_await std::move(ep).co_select(Chunk{});
-        if (!sel) co_return sel.error_info();
-        auto sent = co_await std::move(sel).value().co_send(
-            blob(data.begin() + at, data.begin() + at + n));
+        auto sent = co_await parley::co_flow(std::move(ep))
+                        .select(Chunk{})
+                        .send(blob(data.begin() + at,
+                                   data.begin() + at + n));
         if (!sent) co_return sent.error_info();
         ep = std::move(sent).value();
     }
-    auto sel = co_await std::move(ep).co_select(Finish{});
-    if (!sel) co_return sel.error_info();
-    auto sent = co_await std::move(sel).value().co_send(checksum(data));
+    auto sent = co_await parley::co_flow(std::move(ep))
+                    .select(Finish{})
+                    .send(checksum(data));
     if (!sent) co_return sent.error_info();
     co_return parley::result<void>{};
 }

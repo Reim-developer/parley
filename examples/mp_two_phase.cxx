@@ -94,59 +94,67 @@ namespace {
 
 template <class Ep>
 parley::result<int> run_participant(Ep ep, const char* name, bool vote) {
-    auto step = parley::mp_flow(std::move(ep)).recv_then(
-        Coordinator{}, [name, vote](auto&& got) {
+    return parley::mp_flow(std::move(ep))
+        .recv_then(Coordinator{}, [name, vote](auto&& got) {
             std::printf("%s: prepare %u, voting %s\n", name, got.msg.txid,
                         vote ? "yes" : "no");
             return parley::mp_flow(std::move(got.next))
                 .send_to(Coordinator{}, Vote{got.msg.txid, vote})
                 .recv_from(Coordinator{});
+        })
+        .to_result()
+        .and_then([name](auto&& decision) -> parley::result<int> {
+            std::printf("%s: decision committed=%d\n", name,
+                        decision.msg.committed ? 1 : 0);
+            const bool committed = decision.msg.committed;
+            return parley::mp_flow(std::move(decision.next))
+                .send_to(Coordinator{}, Ack{decision.msg.txid})
+                .done()
+                .transform([committed](auto&&) {
+                    return committed ? 1 : 0;
+                });
         });
-    if (!step) return step.error_info();
-    auto decision = std::move(step).value();
-    std::printf("%s: decision committed=%d\n", name,
-                decision.msg.committed ? 1 : 0);
-    auto acked = parley::mp_flow(std::move(decision.next))
-                     .send_to(Coordinator{}, Ack{decision.msg.txid})
-                     .done();
-    if (!acked) return acked.error_info();
-    return decision.msg.committed ? 1 : 0;
 }
 
 parley::result<int> run_coordinator(coordinator_ep ep) {
-    auto v1_step = parley::mp_flow(std::move(ep))
-                       .send_to(ParticipantA{}, Prepare{5})
-                       .send_to(ParticipantB{}, Prepare{5})
-                       .recv_from(ParticipantA{});
-    if (!v1_step) return v1_step.error_info();
-    auto v1 = std::move(v1_step).value();
-    auto v2_step = parley::mp_flow(std::move(v1.next)).recv_from(ParticipantB{});
-    if (!v2_step) return v2_step.error_info();
-    auto v2 = std::move(v2_step).value();
-    std::printf("coordinator: votes %d %d\n", v1.msg.yes ? 1 : 0,
-                v2.msg.yes ? 1 : 0);
-    const bool commit = v1.msg.yes && v2.msg.yes;
-    auto finish = [commit](auto&& sel) {
-        return parley::mp_flow(std::move(sel))
-            .send_to(ParticipantA{}, Decision{5, commit})
-            .send_to(ParticipantB{}, Decision{5, commit})
-            .recv_then(ParticipantA{}, [](auto&& a1) {
-                return parley::mp_flow(std::move(a1.next))
-                    .recv_from(ParticipantB{});
-            });
-    };
-    if (commit) {
-        auto sel = parley::mp_flow(std::move(v2.next)).select(Commit{}).done();
-        if (!sel) return sel.error_info();
-        auto done = finish(std::move(sel).value());
-        if (!done) return done.error_info();
-        return 1;
-    }
-    auto sel = parley::mp_flow(std::move(v2.next)).select(Abort{}).done();
-    if (!sel) return sel.error_info();
-    auto done = finish(std::move(sel).value());
-    if (!done) return done.error_info();
-    return 0;
+    return parley::mp_flow(std::move(ep))
+        .send_to(ParticipantA{}, Prepare{5})
+        .send_to(ParticipantB{}, Prepare{5})
+        .recv_from(ParticipantA{})
+        .to_result()
+        .and_then([](auto&& v1) -> parley::result<int> {
+            return parley::mp_flow(std::move(v1.next))
+                .recv_from(ParticipantB{})
+                .to_result()
+                .and_then([v1_yes = v1.msg.yes](auto&& v2)
+                              -> parley::result<int> {
+                    std::printf("coordinator: votes %d %d\n",
+                                v1_yes ? 1 : 0, v2.msg.yes ? 1 : 0);
+                    const bool commit = v1_yes && v2.msg.yes;
+                    auto finish = [commit](auto&& sel) {
+                        return parley::mp_flow(std::move(sel))
+                            .send_to(ParticipantA{}, Decision{5, commit})
+                            .send_to(ParticipantB{}, Decision{5, commit})
+                            .recv_then(ParticipantA{}, [](auto&& a1) {
+                                return parley::mp_flow(std::move(a1.next))
+                                    .recv_from(ParticipantB{});
+                            })
+                            .to_result();
+                    };
+                    if (commit) {
+                        return parley::mp_flow(std::move(v2.next))
+                            .select(Commit{})
+                            .done()
+                            .and_then(finish)
+                            .transform([](auto&&) { return 1; });
+                    }
+                    return parley::mp_flow(std::move(v2.next))
+                        .select(Abort{})
+                        .done()
+                        .and_then(finish)
+                        .transform([](auto&&) { return 0; });
+                });
+        });
 }
 
 }  // namespace
