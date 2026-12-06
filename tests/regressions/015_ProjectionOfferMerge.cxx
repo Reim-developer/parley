@@ -137,14 +137,16 @@ bool run_logger(parley::mp_endpoint<g_merge, Logger> ep) {
 }  // namespace
 
 TEST(Regression015, MergedOfferSessionRuns) {
-    auto [client, server, logger] = parley::make_mp_session<g_merge>();
+    auto session = parley::make_mp_session<g_merge>();
     bool server_ok = false;
     bool logger_ok = false;
-    std::thread server_thread(
-        [&] { server_ok = run_server(std::move(server)); });
-    std::thread logger_thread(
-        [&] { logger_ok = run_logger(std::move(logger)); });
-    const bool client_ok = run_client(std::move(client));
+    std::thread server_thread([&] {
+        server_ok = run_server(std::move(std::get<1>(session)));
+    });
+    std::thread logger_thread([&] {
+        logger_ok = run_logger(std::move(std::get<2>(session)));
+    });
+    const bool client_ok = run_client(std::move(std::get<0>(session)));
     server_thread.join();
     logger_thread.join();
     EXPECT_TRUE(client_ok);
