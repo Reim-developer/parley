@@ -80,8 +80,11 @@ namespace detail {
 
 inline void append_le(std::vector<std::uint8_t>& out, std::uint64_t bits,
                       std::size_t width) {
+    const std::size_t old = out.size();
+    out.resize(old + width);
     for (std::size_t i = 0; i < width; ++i) {
-        out.push_back(static_cast<std::uint8_t>((bits >> (8 * i)) & 0xff));
+        out[old + i] =
+            static_cast<std::uint8_t>((bits >> (8 * i)) & 0xff);
     }
 }
 
