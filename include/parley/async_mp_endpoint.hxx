@@ -507,6 +507,9 @@ public:
     }
 
     async_mp_channel channel(std::size_t role) {
+        // An out-of-range role yields a closed channel
+        // with no hub, as in mp_memory_hub.
+        if (role >= state_->boxes.size()) return async_mp_channel{};
         return async_mp_channel(state_, role);
     }
 

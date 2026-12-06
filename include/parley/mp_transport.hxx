@@ -140,6 +140,11 @@ public:
     }
 
     mp_channel channel(std::size_t role) {
+        // An out-of-range role yields a closed channel
+        // with no hub: sends fail and receives report
+        // closed instead of indexing hub state out of
+        // bounds.
+        if (role >= state_->queues.size()) return mp_channel{};
         return mp_channel(state_, role);
     }
 
