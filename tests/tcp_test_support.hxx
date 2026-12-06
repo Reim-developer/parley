@@ -40,7 +40,9 @@
 #error "tcp_test_support.hxx requires POSIX sockets"
 #endif
 
+#if __cplusplus >= 202002L
 #include <parley/async.hxx>
+#endif
 #include <parley/parley.hxx>
 
 #include <atomic>
@@ -430,6 +432,9 @@ private:
 };
 
 // ---- asynchronous TCP transport -----------------------------
+// Requires the C++20 async layer.
+
+#if __cplusplus >= 202002L
 
 struct async_state {
     explicit async_state(int fd) : fd(fd) {}
@@ -577,6 +582,8 @@ private:
 
     std::shared_ptr<async_state> state_;
 };
+
+#endif  // __cplusplus >= 202002L
 
 }  // namespace hostile
 
