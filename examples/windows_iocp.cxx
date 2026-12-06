@@ -53,6 +53,22 @@ struct Response {
     std::uint32_t n = 0;
 };
 
+}  // namespace
+
+template <>
+struct parley::codec<Request> : parley::struct_codec<Request, &Request::n> {};
+template <>
+struct parley::codec<Response>
+    : parley::struct_codec<Response, &Response::n> {};
+template <>
+struct parley::payload_tag<Request>
+    : parley::field_tags<std::uint32_t> {};
+template <>
+struct parley::payload_tag<Response>
+    : parley::field_tags<std::uint32_t> {};
+
+namespace {
+
 using client_proto = parley::rec<
     Loop, parley::select<
               parley::branch<Query, parley::seq<parley::send<Request>,
@@ -290,17 +306,6 @@ parley::task<parley::result<std::uint32_t>> run_client(
 
 }  // namespace
 
-template <>
-struct parley::codec<Request> : parley::struct_codec<Request, &Request::n> {};
-template <>
-struct parley::codec<Response>
-    : parley::struct_codec<Response, &Response::n> {};
-template <>
-struct parley::payload_tag<Request>
-    : parley::field_tags<std::uint32_t> {};
-template <>
-struct parley::payload_tag<Response>
-    : parley::field_tags<std::uint32_t> {};
 template <>
 struct parley::label_id<Query> : std::integral_constant<std::uint64_t, 1> {};
 template <>
