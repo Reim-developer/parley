@@ -1,5 +1,82 @@
 # Changelog
 
+## 0.7.0
+
+Multiparty subtyping, negotiated generations, and
+transport examples. The binary wire format, framing,
+codec encodings, fingerprint encoding, and the 22-byte
+binary hello are unchanged; a 0.7.0 binary peer
+interoperates with a 0.6.0 peer. The 32-byte
+multiparty hello is new.
+
+### Added
+
+- Restricted multiparty subtyping:
+  `mp_is_subtype_v`, `mp_wire_compatible_v`,
+  `interaction_mapping_equal_v`, the local relation
+  (`lis_subtype_v`, `lwire_compatible_v`), failure
+  records (`mp_subtype_result_t`,
+  `mp_subtype_fail_kind`, `lsubtype_result_t`), and
+  curated diagnostics naming the failing role and
+  mismatch kind. Width changes at observed choice
+  points are rejected; width evolution is served by
+  negotiated generations.
+- Multiparty coercion: `mp_endpoint::coerce<G2>()`
+  (session start) and `coerce_local<NewLocal>()`, with
+  async parity. Coerced sessions produce transport
+  bytes identical to uncoerced sessions.
+- Multiparty fingerprints and handshake:
+  `global_fingerprint_v`, `local_fingerprint_v`,
+  `global_predecessor`, `global_protocol_version`,
+  `mp_handshake`, `mp_handshake_as`, and
+  `mp_negotiated_handshake` returning
+  `mp_negotiated_endpoint` with generation dispatch.
+  Async parity: `co_mp_handshake`, `co_mp_handshake_as`,
+  `co_mp_negotiated_handshake`,
+  `async_mp_negotiated_endpoint`.
+- Binary negotiated-generation dispatch:
+  `negotiated_handshake` returning
+  `negotiated_endpoint` (`generation()`, `dispatch()`),
+  with async parity (`co_negotiated_handshake`,
+  `async_negotiated_endpoint`). The
+  `protocol_evolution` example uses dispatch.
+- Symmetric enum payload subtyping: the built-in
+  `payload_subtype` holds in both directions between
+  an enum and its underlying type.
+- Transport examples: `posix_sockets` (blocking TCP,
+  loopback self-test mode) and `windows_iocp`
+  (overlapped I/O on an I/O completion port).
+- Mixed-generation chaos scenarios on the simulnetx
+  multiparty hub, hostile-peer tests for the
+  multiparty hello, and multiparty hello fuzzing.
+
+### Changed
+
+- Projection offer merge (behavior change): merging
+  offers during projection now matches branches by
+  label and requires identical label sequences.
+  Protocols in this class previously passed projection
+  and failed late, at endpoint use, with a malformed
+  local protocol; they now report "not projectable"
+  at projection time (regression 015). No
+  currently-working protocol changes behavior.
+- The native handshake predecessor requirement is
+  tightened from subtyping to wire compatibility
+  (binary `handshake` / `co_handshake` and multiparty
+  `mp_handshake` / `co_mp_handshake`): accepting a
+  predecessor peer natively speaks the current wire
+  form, which requires branch-index alignment.
+  Declarations that relied on subtyping without index
+  alignment now fail to compile; the negotiated
+  handshake serves those generations in full.
+
+### Fixed
+
+- Default-constructed `mp_endpoint` and
+  `async_mp_endpoint` reported alive; operations on
+  them now return `error::invalid_state`
+  (regression 017).
+
 ## 0.6.0
 
 Hardening round toward 1.0.0: API freeze audit,
