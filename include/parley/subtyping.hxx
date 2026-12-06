@@ -36,6 +36,11 @@
 //                                uint8_t decodes any byte
 //   enum E -> underlying_type_t<E>
 //                                identical encoding
+//   underlying_type_t<E> -> enum E
+//                                the enum codec accepts
+//                                any underlying value, so
+//                                every underlying encoding
+//                                decodes as E
 //
 // Encodings that are bit-identical but reinterpret values
 // (int32_t/uint32_t) and encodings whose value sets differ
@@ -80,6 +85,16 @@ struct payload_subtype<bool, std::uint8_t> : std::true_type {};
 template <class E>
 struct payload_subtype<
     E, std::underlying_type_t<E>,
+    std::enable_if_t<std::is_enum_v<E> &&
+                     !std::is_same_v<E, std::underlying_type_t<E>>>>
+    : std::true_type {};
+
+// The enum codec accepts any underlying value on decode,
+// so the reverse direction holds as well: an enum and
+// its underlying type are mutual wire subtypes.
+template <class E>
+struct payload_subtype<
+    std::underlying_type_t<E>, E,
     std::enable_if_t<std::is_enum_v<E> &&
                      !std::is_same_v<E, std::underlying_type_t<E>>>>
     : std::true_type {};
