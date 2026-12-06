@@ -611,8 +611,6 @@ struct append<var<L>, Rest> {
 template <class First, class Rest>
 using append_t = typename append<First, Rest>::type;
 
-}  // namespace detail
-
 template <class... Steps>
 struct seq_impl;
 
@@ -628,15 +626,14 @@ struct seq_impl<P> {
 
 template <class P, class... Rest>
 struct seq_impl<P, Rest...> {
-    using type = detail::append_t<P, typename seq_impl<Rest...>::type>;
+    using type = append_t<P, typename seq_impl<Rest...>::type>;
 };
+
+}  // namespace detail
 
 // seq<Steps...> is the protocol itself: steps composed
 // left-to-right over the continuation core.
 template <class... Steps>
-using seq = typename seq_impl<Steps...>::type;
-
-template <class... Steps>
-using seq_t = seq<Steps...>;
+using seq = typename detail::seq_impl<Steps...>::type;
 
 }  // namespace parley

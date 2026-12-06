@@ -87,6 +87,36 @@ struct payload_subtype<
 template <class T, class U>
 inline constexpr bool payload_subtype_v = payload_subtype<T, U>::value;
 
+// --- subtype check records ----------------------------------------
+//
+// subtype_result_t<P, Q> (below) yields subtype_success
+// when the check holds, or subtype_failure<Kind, P, Q,
+// Label> naming the failure class, the failing
+// subterms, and the branch label involved where one
+// applies.
+
+enum class subtype_fail_kind {
+    none,
+    head_mismatch,
+    payload_mismatch,
+    select_extra_label,
+    offer_missing_label,
+    index_mismatch,
+    depth_exceeded,
+};
+
+struct subtype_success {
+    static constexpr subtype_fail_kind kind = subtype_fail_kind::none;
+};
+
+template <subtype_fail_kind Kind, class P, class Q, class Label = void>
+struct subtype_failure {
+    static constexpr subtype_fail_kind kind = Kind;
+    using lhs = P;
+    using rhs = Q;
+    using label = Label;
+};
+
 namespace detail {
 
 // --- small type-list helpers (struct recursion only) ---------------
@@ -121,30 +151,6 @@ struct list_cons;
 template <class H, class... Ts>
 struct list_cons<H, subtype_list<Ts...>> {
     using type = subtype_list<H, Ts...>;
-};
-
-// --- failure records -------------------------------------------------
-
-enum class subtype_fail_kind {
-    none,
-    head_mismatch,
-    payload_mismatch,
-    select_extra_label,
-    offer_missing_label,
-    index_mismatch,
-    depth_exceeded,
-};
-
-struct subtype_success {
-    static constexpr subtype_fail_kind kind = subtype_fail_kind::none;
-};
-
-template <subtype_fail_kind Kind, class P, class Q, class Label = void>
-struct subtype_failure {
-    static constexpr subtype_fail_kind kind = Kind;
-    using lhs = P;
-    using rhs = Q;
-    using label = Label;
 };
 
 template <class R>
@@ -428,7 +434,7 @@ inline constexpr bool is_subtype_v = is_subtype<P, Q>::value;
 
 // The failure record of the subtype check: subtype_success
 // when is_subtype_v<P, Q> holds, otherwise a
-// detail::subtype_failure naming the failure class, the
+// subtype_failure naming the failure class, the
 // failing subterms, and the branch label where applicable.
 template <class P, class Q>
 using subtype_result_t =
@@ -450,24 +456,24 @@ template <class P, class Q>
 constexpr void assert_subtype() {
     using R = subtype_result_t<P, Q>;
     static_assert(
-        R::kind != detail::subtype_fail_kind::head_mismatch,
+        R::kind != subtype_fail_kind::head_mismatch,
         "parley: protocol is not a subtype: operation mismatch "
         "(the protocols expect different operations here: "
         "send/recv/select/offer/end)");
     static_assert(
-        R::kind != detail::subtype_fail_kind::payload_mismatch,
+        R::kind != subtype_fail_kind::payload_mismatch,
         "parley: protocol is not a subtype: message payload types "
         "are not wire-compatible (payload_subtype does not hold)");
     static_assert(
-        R::kind != detail::subtype_fail_kind::select_extra_label,
+        R::kind != subtype_fail_kind::select_extra_label,
         "parley: protocol is not a subtype: a select branch label "
         "is not offered by the supertype (select may only narrow)");
     static_assert(
-        R::kind != detail::subtype_fail_kind::offer_missing_label,
+        R::kind != subtype_fail_kind::offer_missing_label,
         "parley: protocol is not a subtype: an offer branch "
         "required by the supertype is missing (offer may only widen)");
     static_assert(
-        R::kind != detail::subtype_fail_kind::depth_exceeded,
+        R::kind != subtype_fail_kind::depth_exceeded,
         "parley: subtype check exceeded its depth budget; the "
         "protocol recursion may be unguarded");
 }
@@ -478,7 +484,7 @@ constexpr void assert_wire_compatible() {
     using R =
         typename detail::subtype_impl<P, Q, detail::subtype_list<>, true>::type;
     static_assert(
-        R::kind != detail::subtype_fail_kind::index_mismatch,
+        R::kind != subtype_fail_kind::index_mismatch,
         "parley: protocols are subtypes but not wire-compatible: "
         "a shared branch label carries different positional "
         "indices; coerce at session start (handshake) instead of "

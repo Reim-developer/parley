@@ -270,7 +270,7 @@ static_assert(!is_subtype_v<ContWide, ContNarrow>,
 
 // --- failure records -----------------------------------------------------
 
-using parley::detail::subtype_fail_kind;
+using parley::subtype_fail_kind;
 
 static_assert(parley::subtype_result_t<
                   parley::offer<parley::branch<Welcome, parley::end>>,
