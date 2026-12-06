@@ -2,6 +2,7 @@
 url = https://github.com/google/benchmark.git
 revision = v1.9.4
 depth = 1
+patch_directory = google-benchmark
 
 [provide]
-benchmark = benchmark_dep
+dependency_names = benchmark, benchmark_main

@@ -91,8 +91,7 @@ endif
 
 if get_option('bench')
   benchmark_dep = dependency('benchmark',
-    fallback: ['benchmark', 'benchmark_dep'],
-    default_options: ['tests=false'])
+    fallback: ['google-benchmark', 'google_benchmark_dep'])
   parley_bench = executable('parley_bench',
     files(
       'bench/main.cxx',
