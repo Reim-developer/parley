@@ -516,10 +516,32 @@ Customization points:
 
 - `parley::label_id<L>::value` (boolean form
   `parley::label_id_v<L>`) distinguishes branch
-  labels. The default is 0 for every label: protocols
-  differing only in label identity then fingerprint
-  equally. Assign distinct ids to labels that must be
-  distinguished.
+  labels. Every branch label in a fingerprinted
+  protocol requires an explicit specialization with
+  an id distinct from the protocol's other labels;
+  fingerprinting a protocol with an unassigned label
+  id, or with two distinct labels carrying the same
+  id, is a compile-time error. The requirement
+  applies wherever a fingerprint is computed: binary
+  and multiparty handshakes (including predecessor
+  and negotiated-generation fingerprints) and direct
+  use of `protocol_fingerprint_v`,
+  `global_fingerprint_v`, or `local_fingerprint_v`.
+  Protocols that are never fingerprinted, such as
+  in-memory sessions from `make_pair`, need no label
+  ids. Assign ids as integral constants:
+
+  ```cpp
+  template <>
+  struct parley::label_id<Get>
+      : std::integral_constant<std::uint64_t, 1> {};
+  ```
+
+  Any `std::uint64_t` value is accepted, including
+  0, provided it is assigned explicitly and no other
+  label in the protocol uses it. The same label type
+  may appear in several choices of one protocol; it
+  keeps one id.
 - `parley::payload_tag<T>::value` (form
   `parley::payload_tag_v<T>`) identifies a payload
   type by its wire encoding. Built in for arithmetic

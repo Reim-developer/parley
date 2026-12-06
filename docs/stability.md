@@ -250,12 +250,15 @@ four contract decisions:
 - Fingerprint identity limits: multiparty fingerprints
   identify roles positionally (by index in the roles
   list); role names and recursion label names do not
-  contribute. Branch order is significant. Label ids
-  default to 0 and payload tags follow the binary
-  customization points, so protocols differing only in
-  label identity or in same-underlying enum payloads
-  fingerprint equally unless distinct ids and tags are
-  assigned.
+  contribute. Branch order is significant. Branch
+  labels in a fingerprinted protocol always carry
+  explicit, distinct label ids (an unassigned or
+  duplicated id does not compile), so protocols
+  differing in label identity fingerprint
+  differently. Payload tags follow the binary
+  customization points: protocols differing only in
+  same-underlying enum payloads fingerprint equally
+  unless distinct tags are assigned.
 
 Branch order remains part of the wire format of a
 protocol: a branch selection travels as the branch's

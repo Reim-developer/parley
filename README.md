@@ -229,10 +229,10 @@ Before the first handshake, a protocol needs:
   derived from the field list for `struct_codec`
   payloads, otherwise a `parley::payload_tag<T>`
   specialization;
-- distinct `parley::label_id<L>` values for branch
-  labels that must be distinguished (the default is 0
-  for every label, and protocols differing only in
-  label identity then fingerprint equally);
+- an explicit `parley::label_id<L>` specialization
+  with a distinct id for every branch label
+  (fingerprinting a protocol with an unassigned or
+  duplicated label id does not compile);
 - for version skew, a `parley::predecessor<P>`
   declaration per direction: the client declares
   `predecessor<client_v2>`, the server declares
