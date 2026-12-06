@@ -3,6 +3,10 @@
 #include <parley/parley.hxx>
 struct Query {};
 struct Extra {};
+template <>
+struct parley::label_id<Query> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<Extra> : std::integral_constant<std::uint64_t, 2> {};
 int main() {
     using P = parley::select<parley::branch<Query, parley::end>,
                              parley::branch<Extra, parley::end>>;

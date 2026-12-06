@@ -5,6 +5,10 @@
 #include <parley/parley.hxx>
 struct Query {};
 struct Quit {};
+template <>
+struct parley::label_id<Query> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<Quit> : std::integral_constant<std::uint64_t, 2> {};
 using P1 = parley::select<parley::branch<Query, parley::end>,
                            parley::branch<Quit, parley::end>>;
 using P2 = parley::select<parley::branch<Quit, parley::end>,

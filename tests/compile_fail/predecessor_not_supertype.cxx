@@ -4,6 +4,10 @@
 #include <parley/parley.hxx>
 struct Welcome {};
 struct Denied {};
+template <>
+struct parley::label_id<Welcome> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<Denied> : std::integral_constant<std::uint64_t, 2> {};
 struct P {};
 struct Q {};
 using PProto = parley::offer<parley::branch<Welcome, parley::end>>;
