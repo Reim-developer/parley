@@ -4,6 +4,9 @@
 // produce error values, never a crash or undefined
 // behavior. The protocol has a predecessor so the
 // compat-fingerprint acceptance path is exercised.
+// The multiparty hello parser (32-byte hello, role
+// index and local fingerprint checks) is fuzzed the
+// same way, through a scripted multiparty channel.
 //
 // Build with -DPARLEY_FUZZING=ON under clang with
 // -fsanitize=fuzzer,address,undefined (the CMake option
@@ -37,6 +40,57 @@ struct Ack {
 using proto_v1 = parley::seq<parley::send<FuzzMsg>, parley::recv<Ack>>;
 using proto_v2 = parley::seq<parley::send<FuzzMsgV2>, parley::recv<Ack>>;
 
+// Multiparty fuzz protocols: three roles, generation 2
+// refines the request payload (wire-compatible).
+struct FClient {};
+struct FServer {};
+struct FLogger {};
+struct FLoop {};
+struct FQuery {};
+struct FQuit {};
+
+using f_roles = parley::roles<FClient, FServer, FLogger>;
+
+using mp_v1 = parley::global<
+    f_roles,
+    parley::gseq<
+        parley::gmsg<FClient, FServer, Ack>,
+        parley::grec<
+            FLoop,
+            parley::gchoice<
+                FClient,
+                parley::gbranch<
+                    FQuery,
+                    parley::gseq<parley::gmsg<FClient, FServer, Ack>,
+                                  parley::gmsg<FServer, FLogger, Ack>,
+                                  parley::gvar<FLoop>>>,
+                parley::gbranch<
+                    FQuit,
+                    parley::gseq<parley::gmsg<FClient, FServer, Ack>,
+                                  parley::gmsg<FServer, FLogger, Ack>>>>>>>;
+
+struct Ack2 {
+    std::uint32_t m;
+};
+
+using mp_v2 = parley::global<
+    f_roles,
+    parley::gseq<
+        parley::gmsg<FClient, FServer, Ack>,
+        parley::grec<
+            FLoop,
+            parley::gchoice<
+                FClient,
+                parley::gbranch<
+                    FQuery,
+                    parley::gseq<parley::gmsg<FClient, FServer, Ack2>,
+                                  parley::gmsg<FServer, FLogger, Ack>,
+                                  parley::gvar<FLoop>>>,
+                parley::gbranch<
+                    FQuit,
+                    parley::gseq<parley::gmsg<FClient, FServer, Ack2>,
+                                  parley::gmsg<FServer, FLogger, Ack>>>>>>>;
+
 struct scripted {
     const std::uint8_t* data;
     std::size_t size;
@@ -52,6 +106,21 @@ struct scripted {
         std::memcpy(out, data + pos, take);
         pos += take;
         return {parley::recv_status::bytes, take};
+    }
+};
+
+// Multiparty transport over one scripted stream: peer
+// exchanges consume the stream in roles order.
+struct scripted_mp_channel {
+    scripted stream;
+
+    bool send_to(std::size_t, const std::uint8_t*, std::size_t) {
+        return true;
+    }
+
+    parley::recv_outcome recv_from(std::size_t, std::uint8_t* out,
+                                   std::size_t n) {
+        return stream.recv_bytes(out, n);
     }
 };
 
@@ -89,6 +158,25 @@ struct parley::payload_subtype<FuzzMsgV2, FuzzMsg> : std::true_type {};
 template <>
 struct parley::predecessor<proto_v2> {
     using type = proto_v1;
+};
+
+template <>
+struct parley::codec<Ack2> : parley::struct_codec<Ack2, &Ack2::m> {};
+
+template <>
+struct parley::payload_tag<Ack2> : parley::field_tags<std::uint32_t> {};
+
+// Ack2 has the same field framing as Ack, so the two
+// are wire-equivalent in both directions.
+template <>
+struct parley::payload_subtype<Ack2, Ack> : std::true_type {};
+
+template <>
+struct parley::payload_subtype<Ack, Ack2> : std::true_type {};
+
+template <>
+struct parley::global_predecessor<mp_v2> {
+    using type = mp_v1;
 };
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
@@ -141,6 +229,35 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
         if (r) {
             auto sent = std::move(r).value().send(FuzzMsg{1, "x"});
             (void)sent;
+        }
+    }
+    // Multiparty handshake: 32-byte hellos from both
+    // peers, then the first session frame.
+    {
+        scripted_mp_channel ch{scripted{stream, stream_size, 0, chunk}};
+        auto r = parley::mp_handshake<mp_v2, FClient>(std::move(ch));
+        if (r) {
+            auto sent =
+                std::move(r).value().send_to(FServer{}, Ack{1});
+            (void)sent;
+        }
+    }
+
+    // Multiparty negotiated handshake: generation
+    // selection from hostile hellos, then one step of
+    // the negotiated session.
+    {
+        scripted_mp_channel ch{scripted{stream, stream_size, 0, chunk}};
+        auto r =
+            parley::mp_negotiated_handshake<mp_v2, FServer>(std::move(ch));
+        if (r) {
+            auto got = std::move(r).value().dispatch([](auto&& ep) {
+                auto first = std::move(ep).recv_from(FClient{});
+                if (!first) return parley::result<int>(first.error_info());
+                return parley::result<int>(
+                    static_cast<int>(first.value().msg.n));
+            });
+            (void)got;
         }
     }
     return 0;
