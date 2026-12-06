@@ -370,47 +370,91 @@ void verify_handshake() {
 
 namespace {
 
+// Library-side cases batch 64 handshakes per Google
+// Benchmark iteration: setup and teardown run under one
+// PauseTiming pair per batch, so per-iteration timer
+// stop/start overhead is amortized across the batch
+// instead of dominating a sub-microsecond operation.
+// The reported time is per batch; ns per handshake is
+// the median CPU time divided by the batch size (see
+// docs/performance.md).
+
+constexpr std::size_t kHandshakeBatch = 64;
+
 void BM_HandshakeBinaryLibrary(benchmark::State& state) {
     const auto& hello = bench::captured_binary_hello();
     for (int i = 0; i < 100; ++i)
         bench::require(bench::binary_library_session(),
                        "binary library warmup");
+    using endpoint_t =
+        parley::endpoint<bench::fixed_proto, parley::memory_transport>;
     for (auto _ : state) {
         state.PauseTiming();
-        auto transports = parley::make_memory_pair();
-        bench::require(
-            transports.second.send_bytes(hello.data(), hello.size()),
-            "binary hello pre-queue");
+        std::array<std::optional<endpoint_t>, kHandshakeBatch> endpoints;
+        std::array<std::optional<parley::memory_transport>, kHandshakeBatch>
+            peer_ends;
+        std::array<std::optional<parley::memory_transport>, kHandshakeBatch>
+            main_ends;
+        for (std::size_t i = 0; i < kHandshakeBatch; ++i) {
+            auto transports = parley::make_memory_pair();
+            bench::require(
+                transports.second.send_bytes(hello.data(), hello.size()),
+                "binary hello pre-queue");
+            main_ends[i].emplace(std::move(transports.first));
+            peer_ends[i].emplace(std::move(transports.second));
+        }
         state.ResumeTiming();
-        auto r = parley::handshake<bench::fixed_proto>(
-            std::move(transports.first));
+        for (std::size_t i = 0; i < kHandshakeBatch; ++i) {
+            auto r = parley::handshake<bench::fixed_proto>(
+                std::move(*main_ends[i]));
+            if (r) endpoints[i].emplace(std::move(r).value());
+        }
         state.PauseTiming();
-        bench::require(r.has_value(), "binary library handshake");
+        for (std::size_t i = 0; i < kHandshakeBatch; ++i)
+            bench::require(endpoints[i].has_value(),
+                           "binary library handshake");
         state.ResumeTiming();
     }
+    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) *
+                            static_cast<std::int64_t>(kHandshakeBatch));
+    state.counters["batch"] = static_cast<double>(kHandshakeBatch);
 }
 
 void BM_HandshakeMpLibrary(benchmark::State& state) {
     const auto& hellos = bench::captured_mp_hellos();
     for (int i = 0; i < 50; ++i)
         bench::require(bench::mp_library_session(), "MP library warmup");
+    using endpoint_t =
+        parley::mp_endpoint<bench::auth_log, bench::Client>;
     for (auto _ : state) {
         state.PauseTiming();
-        parley::mp_memory_hub hub(3);
-        auto sc = hub.channel(1);
-        auto lc = hub.channel(2);
-        bench::require(
-            sc.send_to(0, hellos.server.data(), hellos.server.size()) &&
-                lc.send_to(0, hellos.logger.data(), hellos.logger.size()),
-            "MP hello pre-queue");
+        std::array<std::optional<endpoint_t>, kHandshakeBatch> endpoints;
+        std::array<std::optional<parley::mp_memory_hub>, kHandshakeBatch>
+            hubs;
+        for (std::size_t i = 0; i < kHandshakeBatch; ++i) {
+            hubs[i].emplace(3);
+            auto sc = hubs[i]->channel(1);
+            auto lc = hubs[i]->channel(2);
+            bench::require(
+                sc.send_to(0, hellos.server.data(), hellos.server.size()) &&
+                    lc.send_to(0, hellos.logger.data(),
+                               hellos.logger.size()),
+                "MP hello pre-queue");
+        }
         state.ResumeTiming();
-        auto r =
-            parley::mp_handshake<bench::auth_log, bench::Client>(
-                hub.channel(0));
+        for (std::size_t i = 0; i < kHandshakeBatch; ++i) {
+            auto r = parley::mp_handshake<bench::auth_log, bench::Client>(
+                hubs[i]->channel(0));
+            if (r) endpoints[i].emplace(std::move(r).value());
+        }
         state.PauseTiming();
-        bench::require(r.has_value(), "MP library handshake");
+        for (std::size_t i = 0; i < kHandshakeBatch; ++i)
+            bench::require(endpoints[i].has_value(), "MP library handshake");
         state.ResumeTiming();
     }
+    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) *
+                            static_cast<std::int64_t>(kHandshakeBatch));
+    state.counters["batch"] = static_cast<double>(kHandshakeBatch);
 }
 
 void BM_HandshakeBinaryThreadedMain(benchmark::State& state) {
@@ -420,14 +464,17 @@ void BM_HandshakeBinaryThreadedMain(benchmark::State& state) {
                        "binary threaded warmup");
     for (auto _ : state) {
         state.PauseTiming();
-        auto transports = parley::make_memory_pair();
-        peer.post(std::move(transports.second));
-        state.ResumeTiming();
-        auto r = parley::handshake<bench::fixed_proto>(
-            std::move(transports.first));
-        state.PauseTiming();
-        bench::require(r.has_value() && peer.wait_done(),
-                       "binary threaded handshake");
+        bool ok = false;
+        {
+            auto transports = parley::make_memory_pair();
+            peer.post(std::move(transports.second));
+            state.ResumeTiming();
+            auto r = parley::handshake<bench::fixed_proto>(
+                std::move(transports.first));
+            state.PauseTiming();
+            ok = r.has_value() && peer.wait_done();
+        }  // endpoint/transport teardown runs paused
+        bench::require(ok, "binary threaded handshake");
         state.ResumeTiming();
     }
 }
@@ -451,17 +498,18 @@ void BM_HandshakeMpThreadedMain(benchmark::State& state) {
                        "MP threaded warmup");
     for (auto _ : state) {
         state.PauseTiming();
-        parley::mp_memory_hub hub(3);
-        server.post(hub.channel(1));
-        logger.post(hub.channel(2));
-        state.ResumeTiming();
-        auto r =
-            parley::mp_handshake<bench::auth_log, bench::Client>(
+        bool ok = false;
+        {
+            parley::mp_memory_hub hub(3);
+            server.post(hub.channel(1));
+            logger.post(hub.channel(2));
+            state.ResumeTiming();
+            auto r = parley::mp_handshake<bench::auth_log, bench::Client>(
                 hub.channel(0));
-        state.PauseTiming();
-        bench::require(r.has_value() && server.wait_done() &&
-                           logger.wait_done(),
-                       "MP threaded handshake");
+            state.PauseTiming();
+            ok = r.has_value() && server.wait_done() && logger.wait_done();
+        }  // endpoint/hub teardown runs paused
+        bench::require(ok, "MP threaded handshake");
         state.ResumeTiming();
     }
 }
