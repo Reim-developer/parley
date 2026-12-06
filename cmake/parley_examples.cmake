@@ -4,6 +4,14 @@
 
 find_package(Threads REQUIRED)
 set(PARLEY_EXAMPLE_LIST auth_query ping_pong file_transfer order_protocol mp_auth_log mp_trade mp_two_phase flow_tour protocol_evolution)
+# The POSIX sockets example needs a POSIX platform;
+# the IOCP example needs Windows and C++20 coroutines.
+if(NOT WIN32)
+    list(APPEND PARLEY_EXAMPLE_LIST posix_sockets)
+endif()
+if(WIN32 AND CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
+    list(APPEND PARLEY_EXAMPLE_LIST windows_iocp)
+endif()
 # Async examples require C++20 coroutines.
 if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
     list(APPEND PARLEY_EXAMPLE_LIST async_ping_pong async_file_transfer)
@@ -13,6 +21,12 @@ foreach(PARLEY_EXAMPLE ${PARLEY_EXAMPLE_LIST})
         examples/${PARLEY_EXAMPLE}.cxx)
     target_link_libraries(parley_example_${PARLEY_EXAMPLE}
         PRIVATE parley Threads::Threads)
+    if(PARLEY_EXAMPLE STREQUAL "windows_iocp")
+        target_link_libraries(parley_example_${PARLEY_EXAMPLE}
+            PRIVATE ws2_32)
+        target_compile_definitions(parley_example_${PARLEY_EXAMPLE}
+            PRIVATE _WIN32_WINNT=0x0601)
+    endif()
     parley_apply_warnings(parley_example_${PARLEY_EXAMPLE})
     if(PARLEY_BUILD_TESTS)
         add_test(NAME example_${PARLEY_EXAMPLE}
