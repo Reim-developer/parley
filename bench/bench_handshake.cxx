@@ -9,15 +9,17 @@
 //    its own hello, reads the pre-queued peer hello
 //    (never blocks), validates it, and constructs the
 //    endpoint. No scheduling is involved, so this is the
-//    synchronous library work for one side.
+//    synchronous library work for one side. Setup runs
+//    under PauseTiming.
 //
 // 2. Threaded setup (persistent peer threads). The
 //    synchronous handshake blocks reading the peer hello,
 //    so a peer thread is required. Peers are persistent
 //    (no thread-spawn cost): each session hands a fresh
 //    transport to the waiting peer. Reported: the
-//    main-side handshake duration and the full pair wall
-//    time. A condition-variable handoff loop measures the
+//    main-side handshake duration (peer handoff and
+//    completion wait paused) and the full pair wall time.
+//    A condition-variable handoff loop measures the
 //    scheduling component on its own for scale.
 
 #include "bench_common.hxx"
@@ -72,11 +74,8 @@ const std::vector<std::uint8_t>& captured_binary_hello() {
         });
         auto r = parley::handshake<fixed_proto>(std::move(ta));
         peer.join();
-        if (!r || !ok_b || log_b->size() != 22) {
-            std::fprintf(stderr, "hello capture failed (binary)\n");
-            g_failed = true;
-            return std::vector<std::uint8_t>{};
-        }
+        require(r.has_value() && ok_b && log_b->size() == 22,
+                "binary hello capture");
         return *log_b;
     }();
     return hello;
@@ -113,12 +112,9 @@ const MpHellos& captured_mp_hellos() {
             RecChannel{hub.channel(0), log_c});
         t_s.join();
         t_l.join();
-        if (!r || !ok_s || !ok_l || log_s->size() < 32 ||
-            log_l->size() < 32) {
-            std::fprintf(stderr, "hello capture failed (MP)\n");
-            g_failed = true;
-            return MpHellos{};
-        }
+        require(r.has_value() && ok_s && ok_l && log_s->size() >= 32 &&
+                    log_l->size() >= 32,
+                "MP hello capture");
         MpHellos h;
         h.server.assign(log_s->begin(), log_s->begin() + 32);
         h.logger.assign(log_l->begin(), log_l->begin() + 32);
@@ -127,60 +123,7 @@ const MpHellos& captured_mp_hellos() {
     return hellos;
 }
 
-// --- library-side (pre-queued hello) -----------------------------------
-
-RunOutcome run_binary_handshake_library(std::size_t iters) {
-    const auto& hello = captured_binary_hello();
-    if (hello.size() != 22) return {};
-    auto one = [&] {
-        auto transports = parley::make_memory_pair();
-        if (!transports.second.send_bytes(hello.data(), hello.size()))
-            return -1.0;
-        const double t0 = now_ns();
-        auto r = parley::handshake<fixed_proto>(
-            std::move(transports.first));
-        const double t1 = now_ns();
-        return r.has_value() ? (t1 - t0) : -1.0;
-    };
-    for (int i = 0; i < 1000; ++i)
-        if (one() < 0.0) return {};
-    double total = 0.0;
-    for (std::size_t i = 0; i < iters; ++i) {
-        const double d = one();
-        if (d < 0.0) return {};
-        total += d;
-    }
-    return {total, static_cast<std::uint64_t>(iters), true};
-}
-
-RunOutcome run_mp_handshake_library(std::size_t iters) {
-    const auto& hellos = captured_mp_hellos();
-    if (hellos.server.size() != 32 || hellos.logger.size() != 32) return {};
-    auto one = [&] {
-        parley::mp_memory_hub hub(3);
-        auto sc = hub.channel(1);
-        auto lc = hub.channel(2);
-        if (!sc.send_to(0, hellos.server.data(), hellos.server.size()))
-            return -1.0;
-        if (!lc.send_to(0, hellos.logger.data(), hellos.logger.size()))
-            return -1.0;
-        const double t0 = now_ns();
-        auto r = parley::mp_handshake<auth_log, Client>(hub.channel(0));
-        const double t1 = now_ns();
-        return r.has_value() ? (t1 - t0) : -1.0;
-    };
-    for (int i = 0; i < 500; ++i)
-        if (one() < 0.0) return {};
-    double total = 0.0;
-    for (std::size_t i = 0; i < iters; ++i) {
-        const double d = one();
-        if (d < 0.0) return {};
-        total += d;
-    }
-    return {total, static_cast<std::uint64_t>(iters), true};
-}
-
-// --- threaded setup (persistent peers) ---------------------------------
+// --- persistent peers ----------------------------------------------------
 
 class BinaryPeer {
 public:
@@ -353,136 +296,224 @@ private:
     std::thread th_;
 };
 
-RunOutcome run_binary_handshake_threaded(std::size_t iters, bool pair_wall) {
-    constexpr std::size_t kWarmup = 200;
-    BinaryPeer peer;
-    auto one_session = [&](double& main_ns, double& wall_ns) {
-        auto transports = parley::make_memory_pair();
-        const double w0 = now_ns();
-        peer.post(std::move(transports.second));
-        const double t0 = now_ns();
-        auto r = parley::handshake<fixed_proto>(
-            std::move(transports.first));
-        const double t1 = now_ns();
-        const bool pok = peer.wait_done();
-        const double w1 = now_ns();
-        main_ns = t1 - t0;
-        wall_ns = w1 - w0;
-        return r.has_value() && pok;
-    };
-    double m = 0.0, w = 0.0;
-    for (std::size_t i = 0; i < kWarmup; ++i)
-        if (!one_session(m, w)) return {};
-    double total = 0.0;
-    for (std::size_t i = 0; i < iters; ++i) {
-        if (!one_session(m, w)) return {};
-        total += pair_wall ? w : m;
-    }
-    return {total, static_cast<std::uint64_t>(iters), true};
+// --- single-session drivers (verification + warmup) ----------------------
+
+bool binary_library_session() {
+    const auto& hello = captured_binary_hello();
+    auto transports = parley::make_memory_pair();
+    if (!transports.second.send_bytes(hello.data(), hello.size()))
+        return false;
+    auto r = parley::handshake<fixed_proto>(std::move(transports.first));
+    return r.has_value();
 }
 
-RunOutcome run_mp_handshake_threaded(std::size_t iters, bool pair_wall) {
-    constexpr std::size_t kWarmup = 100;
-    MpPeer server([](parley::mp_channel ch) {
+bool mp_library_session() {
+    const auto& hellos = captured_mp_hellos();
+    parley::mp_memory_hub hub(3);
+    auto sc = hub.channel(1);
+    auto lc = hub.channel(2);
+    if (!sc.send_to(0, hellos.server.data(), hellos.server.size()))
+        return false;
+    if (!lc.send_to(0, hellos.logger.data(), hellos.logger.size()))
+        return false;
+    auto r = parley::mp_handshake<auth_log, Client>(hub.channel(0));
+    return r.has_value();
+}
+
+bool binary_threaded_session(BinaryPeer& peer) {
+    auto transports = parley::make_memory_pair();
+    peer.post(std::move(transports.second));
+    auto r = parley::handshake<fixed_proto>(std::move(transports.first));
+    return r.has_value() && peer.wait_done();
+}
+
+bool mp_threaded_session(MpPeer& server, MpPeer& logger) {
+    parley::mp_memory_hub hub(3);
+    server.post(hub.channel(1));
+    logger.post(hub.channel(2));
+    auto r = parley::mp_handshake<auth_log, Client>(hub.channel(0));
+    return r.has_value() && server.wait_done() && logger.wait_done();
+}
+
+MpPeer make_server_peer() {
+    return MpPeer([](parley::mp_channel ch) {
         auto r = parley::mp_handshake<auth_log, Server>(std::move(ch));
         return r.has_value();
     });
-    MpPeer logger([](parley::mp_channel ch) {
+}
+
+MpPeer make_logger_peer() {
+    return MpPeer([](parley::mp_channel ch) {
         auto r = parley::mp_handshake<auth_log, Logger>(std::move(ch));
         return r.has_value();
     });
-    auto one_session = [&](double& main_ns, double& wall_ns) {
-        parley::mp_memory_hub hub(3);
-        const double w0 = now_ns();
-        server.post(hub.channel(1));
-        logger.post(hub.channel(2));
-        const double t0 = now_ns();
-        auto r = parley::mp_handshake<auth_log, Client>(hub.channel(0));
-        const double t1 = now_ns();
-        const bool sok = server.wait_done();
-        const bool lok = logger.wait_done();
-        const double w1 = now_ns();
-        main_ns = t1 - t0;
-        wall_ns = w1 - w0;
-        return r.has_value() && sok && lok;
-    };
-    double m = 0.0, w = 0.0;
-    for (std::size_t i = 0; i < kWarmup; ++i)
-        if (!one_session(m, w)) return {};
-    double total = 0.0;
-    for (std::size_t i = 0; i < iters; ++i) {
-        if (!one_session(m, w)) return {};
-        total += pair_wall ? w : m;
-    }
-    return {total, static_cast<std::uint64_t>(iters), true};
-}
-
-RunOutcome run_handoff(std::size_t iters, int peers) {
-    constexpr std::size_t kWarmup = 200;
-    std::vector<std::unique_ptr<HandoffPeer>> ps;
-    for (int i = 0; i < peers; ++i)
-        ps.push_back(std::make_unique<HandoffPeer>());
-    auto one = [&] {
-        const double t0 = now_ns();
-        for (auto& p : ps) p->post();
-        for (auto& p : ps) p->wait_done();
-        return now_ns() - t0;
-    };
-    for (std::size_t i = 0; i < kWarmup; ++i) (void)one();
-    double total = 0.0;
-    for (std::size_t i = 0; i < iters; ++i) total += one();
-    return {total, static_cast<std::uint64_t>(iters), true};
 }
 
 }  // namespace
 
-void bench_handshake() {
-    std::printf("\n== Handshake setup, in-memory ==\n");
-    auto lib = run_bench("handshake binary library-side (1 side)", 200000, 9,
-                         [](std::size_t it) {
-                             return run_binary_handshake_library(it);
-                         });
-    print_result(lib, 0.0, "session");
-    auto hs = run_bench("handshake binary threaded main-side", 5000, 9,
-                        [](std::size_t it) {
-                            return run_binary_handshake_threaded(it, false);
-                        });
-    print_result(hs, 0.0, "session");
-    auto wall = run_bench("handshake binary threaded pair-wall", 5000, 9,
-                          [](std::size_t it) {
-                              return run_binary_handshake_threaded(it, true);
-                          });
-    print_result(wall, 0.0, "session");
-    auto wake = run_bench("handoff wakeup baseline (1 peer)", 5000, 9,
-                          [](std::size_t it) { return run_handoff(it, 1); });
-    print_result(wake, 0.0, "handoff");
-    std::printf(
-        "  binary: library work %.0f ns/side; threaded main-side "
-        "exceeds it by %.0f ns (scheduling + peer work)\n",
-        lib.median_ns, hs.median_ns - lib.median_ns);
-
-    auto mplib = run_bench("handshake MP library-side (Client)", 100000, 9,
-                           [](std::size_t it) {
-                               return run_mp_handshake_library(it);
-                           });
-    print_result(mplib, 0.0, "session");
-    auto mp = run_bench("handshake MP threaded main-side", 2000, 9,
-                        [](std::size_t it) {
-                            return run_mp_handshake_threaded(it, false);
-                        });
-    print_result(mp, 0.0, "session");
-    auto mpwall = run_bench("handshake MP threaded pair-wall", 2000, 9,
-                            [](std::size_t it) {
-                                return run_mp_handshake_threaded(it, true);
-                            });
-    print_result(mpwall, 0.0, "session");
-    auto wake2 = run_bench("handoff wakeup baseline (2 peers)", 2000, 9,
-                           [](std::size_t it) { return run_handoff(it, 2); });
-    print_result(wake2, 0.0, "handoff");
-    std::printf(
-        "  MP: library work %.0f ns (Client side, 2 peer exchanges); "
-        "threaded main-side exceeds it by %.0f ns\n",
-        mplib.median_ns, mp.median_ns - mplib.median_ns);
+void verify_handshake() {
+    for (int i = 0; i < 10; ++i)
+        require(binary_library_session(), "binary library handshake");
+    for (int i = 0; i < 10; ++i)
+        require(mp_library_session(), "MP library handshake");
+    BinaryPeer peer;
+    for (int i = 0; i < 5; ++i)
+        require(binary_threaded_session(peer), "binary threaded handshake");
+    auto server = make_server_peer();
+    auto logger = make_logger_peer();
+    for (int i = 0; i < 5; ++i)
+        require(mp_threaded_session(server, logger),
+                "MP threaded handshake");
 }
 
 }  // namespace bench
+
+namespace {
+
+void BM_HandshakeBinaryLibrary(benchmark::State& state) {
+    const auto& hello = bench::captured_binary_hello();
+    for (int i = 0; i < 100; ++i)
+        bench::require(bench::binary_library_session(),
+                       "binary library warmup");
+    for (auto _ : state) {
+        state.PauseTiming();
+        auto transports = parley::make_memory_pair();
+        bench::require(
+            transports.second.send_bytes(hello.data(), hello.size()),
+            "binary hello pre-queue");
+        state.ResumeTiming();
+        auto r = parley::handshake<bench::fixed_proto>(
+            std::move(transports.first));
+        state.PauseTiming();
+        bench::require(r.has_value(), "binary library handshake");
+        state.ResumeTiming();
+    }
+}
+
+void BM_HandshakeMpLibrary(benchmark::State& state) {
+    const auto& hellos = bench::captured_mp_hellos();
+    for (int i = 0; i < 50; ++i)
+        bench::require(bench::mp_library_session(), "MP library warmup");
+    for (auto _ : state) {
+        state.PauseTiming();
+        parley::mp_memory_hub hub(3);
+        auto sc = hub.channel(1);
+        auto lc = hub.channel(2);
+        bench::require(
+            sc.send_to(0, hellos.server.data(), hellos.server.size()) &&
+                lc.send_to(0, hellos.logger.data(), hellos.logger.size()),
+            "MP hello pre-queue");
+        state.ResumeTiming();
+        auto r =
+            parley::mp_handshake<bench::auth_log, bench::Client>(
+                hub.channel(0));
+        state.PauseTiming();
+        bench::require(r.has_value(), "MP library handshake");
+        state.ResumeTiming();
+    }
+}
+
+void BM_HandshakeBinaryThreadedMain(benchmark::State& state) {
+    bench::BinaryPeer peer;
+    for (int i = 0; i < 50; ++i)
+        bench::require(bench::binary_threaded_session(peer),
+                       "binary threaded warmup");
+    for (auto _ : state) {
+        state.PauseTiming();
+        auto transports = parley::make_memory_pair();
+        peer.post(std::move(transports.second));
+        state.ResumeTiming();
+        auto r = parley::handshake<bench::fixed_proto>(
+            std::move(transports.first));
+        state.PauseTiming();
+        bench::require(r.has_value() && peer.wait_done(),
+                       "binary threaded handshake");
+        state.ResumeTiming();
+    }
+}
+
+void BM_HandshakeBinaryThreadedWall(benchmark::State& state) {
+    bench::BinaryPeer peer;
+    for (int i = 0; i < 50; ++i)
+        bench::require(bench::binary_threaded_session(peer),
+                       "binary threaded warmup");
+    for (auto _ : state) {
+        bench::require(bench::binary_threaded_session(peer),
+                       "binary threaded handshake");
+    }
+}
+
+void BM_HandshakeMpThreadedMain(benchmark::State& state) {
+    auto server = bench::make_server_peer();
+    auto logger = bench::make_logger_peer();
+    for (int i = 0; i < 25; ++i)
+        bench::require(bench::mp_threaded_session(server, logger),
+                       "MP threaded warmup");
+    for (auto _ : state) {
+        state.PauseTiming();
+        parley::mp_memory_hub hub(3);
+        server.post(hub.channel(1));
+        logger.post(hub.channel(2));
+        state.ResumeTiming();
+        auto r =
+            parley::mp_handshake<bench::auth_log, bench::Client>(
+                hub.channel(0));
+        state.PauseTiming();
+        bench::require(r.has_value() && server.wait_done() &&
+                           logger.wait_done(),
+                       "MP threaded handshake");
+        state.ResumeTiming();
+    }
+}
+
+void BM_HandshakeMpThreadedWall(benchmark::State& state) {
+    auto server = bench::make_server_peer();
+    auto logger = bench::make_logger_peer();
+    for (int i = 0; i < 25; ++i)
+        bench::require(bench::mp_threaded_session(server, logger),
+                       "MP threaded warmup");
+    for (auto _ : state) {
+        bench::require(bench::mp_threaded_session(server, logger),
+                       "MP threaded handshake");
+    }
+}
+
+void BM_Handoff1Peer(benchmark::State& state) {
+    bench::HandoffPeer peer;
+    for (int i = 0; i < 100; ++i) {
+        peer.post();
+        peer.wait_done();
+    }
+    for (auto _ : state) {
+        peer.post();
+        peer.wait_done();
+    }
+}
+
+void BM_Handoff2Peers(benchmark::State& state) {
+    bench::HandoffPeer p1;
+    bench::HandoffPeer p2;
+    for (int i = 0; i < 100; ++i) {
+        p1.post();
+        p2.post();
+        p1.wait_done();
+        p2.wait_done();
+    }
+    for (auto _ : state) {
+        p1.post();
+        p2.post();
+        p1.wait_done();
+        p2.wait_done();
+    }
+}
+
+}  // namespace
+
+BENCHMARK(BM_HandshakeBinaryLibrary)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_HandshakeMpLibrary)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_HandshakeBinaryThreadedMain)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_HandshakeBinaryThreadedWall)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_HandshakeMpThreadedMain)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_HandshakeMpThreadedWall)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_Handoff1Peer)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_Handoff2Peers)->Unit(benchmark::kNanosecond);

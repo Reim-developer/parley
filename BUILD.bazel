@@ -124,11 +124,10 @@ cc_binary(
         "bench/bench_common.hxx",
     ],
     copts = _STD17,
-    defines = [
-        'PARLEY_BENCH_COMMIT="0.8.0"',
-        'PARLEY_BENCH_FLAGS="bazel"',
+    deps = [
+        ":parley",
+        "@google_benchmark//:benchmark",
     ],
-    deps = [":parley"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//os:macos"],
 )
 
@@ -136,6 +135,9 @@ cc_binary(
     name = "parley_bench_calib",
     srcs = ["bench/calibration.cxx"],
     copts = _STD17,
-    deps = [":parley"],
+    deps = [
+        ":parley",
+        "@google_benchmark//:benchmark",
+    ],
     target_compatible_with = ["@platforms//os:linux", "@platforms//os:macos"],
 )

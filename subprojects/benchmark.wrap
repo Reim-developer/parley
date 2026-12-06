@@ -1,0 +1,7 @@
+[wrap-git]
+url = https://github.com/google/benchmark.git
+revision = v1.9.4
+depth = 1
+
+[provide]
+benchmark = benchmark_dep

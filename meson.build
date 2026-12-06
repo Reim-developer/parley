@@ -90,6 +90,9 @@ if get_option('examples')
 endif
 
 if get_option('bench')
+  benchmark_dep = dependency('benchmark',
+    fallback: ['benchmark', 'benchmark_dep'],
+    default_options: ['tests=false'])
   parley_bench = executable('parley_bench',
     files(
       'bench/main.cxx',
@@ -97,13 +100,12 @@ if get_option('bench')
       'bench/bench_mp.cxx',
       'bench/bench_handshake.cxx',
       'bench/bench_alloc.cxx'),
-    dependencies: [parley_dep, threads_dep],
-    cpp_args: [
-      '-DPARLEY_BENCH_COMMIT="' + meson.project_version() + '"',
-      '-DPARLEY_BENCH_FLAGS="meson"'])
+    dependencies: [parley_dep, benchmark_dep, threads_dep])
   executable('parley_bench_calib', 'bench/calibration.cxx',
-    dependencies: [parley_dep, threads_dep])
+    dependencies: [parley_dep, benchmark_dep, threads_dep])
   if get_option('tests')
-    test('bench_smoke', parley_bench, args: 'smoke', timeout: 120)
+    test('bench_smoke', parley_bench,
+      args: ['--benchmark_min_time=0.02s', '--benchmark_repetitions=1'],
+      timeout: 120)
   endif
 endif

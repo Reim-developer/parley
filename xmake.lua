@@ -76,18 +76,19 @@ if has_config("examples") then
 end
 
 if has_config("bench") then
+    add_requires("benchmark v1.9.4")
     target("parley_bench")
         set_kind("binary")
         add_files("bench/main.cxx", "bench/bench_pingpong.cxx",
                   "bench/bench_mp.cxx", "bench/bench_handshake.cxx",
                   "bench/bench_alloc.cxx")
-        add_defines('PARLEY_BENCH_COMMIT="0.8.0"',
-                    'PARLEY_BENCH_FLAGS="xmake"')
+        add_packages("benchmark")
         add_deps("parley")
     target_end()
     target("parley_bench_calib")
         set_kind("binary")
         add_files("bench/calibration.cxx")
+        add_packages("benchmark")
         add_deps("parley")
     target_end()
 end

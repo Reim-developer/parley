@@ -1,22 +1,29 @@
 #pragma once
 
-// Shared benchmark harness: timing statistics, payload
-// helpers, the hand-rolled baseline (in-memory pipe and
-// length-prefixed framing), the POSIX TCP transport, and
-// the protocol/message types shared across sections.
+// Shared benchmark support: payload helpers, the
+// hand-rolled baseline (in-memory pipe and
+// length-prefixed framing), the POSIX TCP transport,
+// session drivers shared across benchmark cases, and
+// the protocol/message types. Timing, warmup,
+// repetitions, and statistics are Google Benchmark's;
+// this header carries only what Google Benchmark does
+// not provide: payload verification and the sessions
+// being measured.
 
 #include <parley/parley.hxx>
 
-#include <algorithm>
+#include <benchmark/benchmark.h>
+
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -33,162 +40,18 @@
 
 namespace bench {
 
-extern bool g_failed;
-
-// Smoke mode (ctest): iteration counts and run counts
-// are scaled down; verification still runs in full.
-extern bool g_smoke;
-
-inline std::size_t scaled_iters(std::size_t iters) {
-    if (!g_smoke) return iters;
-    const std::size_t scaled = iters / 1000;
-    return scaled < 10 ? 10 : scaled;
+// Verification failure: a measured round produced a
+// wrong payload, a wrong sequence number, or a failed
+// operation. Benchmarks abort rather than report
+// numbers for incorrect work.
+[[noreturn]] inline void bench_fail(const char* what) {
+    std::fprintf(stderr, "BENCH VERIFICATION FAILURE: %s\n", what);
+    std::fflush(stderr);
+    std::abort();
 }
 
-inline int scaled_runs(int runs) { return g_smoke ? 1 : runs; }
-
-// ------------------------------------------------------------------
-// Timing harness
-// ------------------------------------------------------------------
-
-struct RunOutcome {
-    double ns = 0.0;          // elapsed wall time of the timed region
-    std::uint64_t checksum = 0;
-    bool ok = false;
-};
-
-struct BenchResult {
-    std::string name;
-    std::size_t iters = 0;    // operations per run
-    int runs = 0;
-    double median_ns = 0.0;   // per operation
-    double min_ns = 0.0;
-    double max_ns = 0.0;
-    double mean_ns = 0.0;
-    double spread_pct = 0.0;  // (max - min) / median * 100
-    std::uint64_t checksum = 0;
-    bool ok = false;
-};
-
-inline void fill_stats(BenchResult& r, std::vector<double> per_op) {
-    std::sort(per_op.begin(), per_op.end());
-    const std::size_t n = per_op.size();
-    r.median_ns = (n % 2 == 1) ? per_op[n / 2]
-                               : 0.5 * (per_op[n / 2 - 1] + per_op[n / 2]);
-    r.min_ns = per_op.front();
-    r.max_ns = per_op.back();
-    double sum = 0.0;
-    for (double v : per_op) sum += v;
-    r.mean_ns = sum / static_cast<double>(n);
-    r.spread_pct = r.median_ns > 0.0
-                       ? (r.max_ns - r.min_ns) / r.median_ns * 100.0
-                       : 0.0;
-}
-
-// Runs `fn(iters)` `runs` times. Each call sets up its own
-// session, warms up untimed, then times `iters` operations
-// with std::chrono::steady_clock and returns the elapsed
-// nanoseconds. The result carries the median per-operation
-// time across runs plus the run spread.
-inline BenchResult run_bench(const char* name, std::size_t iters, int runs,
-                             const std::function<RunOutcome(std::size_t)>& fn) {
-    iters = scaled_iters(iters);
-    runs = scaled_runs(runs);
-    BenchResult r;
-    r.name = name;
-    r.iters = iters;
-    r.runs = runs;
-    std::vector<double> per_op;
-    per_op.reserve(static_cast<std::size_t>(runs));
-    r.ok = true;
-    for (int i = 0; i < runs; ++i) {
-        RunOutcome o = fn(iters);
-        if (!o.ok) {
-            std::fprintf(stderr, "BENCH FAILURE: %s run %d\n", name, i);
-            r.ok = false;
-            return r;
-        }
-        per_op.push_back(o.ns / static_cast<double>(iters));
-        r.checksum = o.checksum;
-    }
-    fill_stats(r, per_op);
-    return r;
-}
-
-// Paired variant for parley-vs-baseline comparisons: the
-// two implementations alternate run by run (order flipped
-// each round) so slow VM load drift affects both sides
-// equally instead of biasing whichever ran second.
-inline std::pair<BenchResult, BenchResult> run_bench_pair(
-    const char* name_a, const char* name_b, std::size_t iters, int runs,
-    const std::function<RunOutcome(std::size_t)>& fn_a,
-    const std::function<RunOutcome(std::size_t)>& fn_b) {
-    iters = scaled_iters(iters);
-    runs = scaled_runs(runs);
-    BenchResult ra, rb;
-    ra.name = name_a;
-    rb.name = name_b;
-    ra.iters = rb.iters = iters;
-    ra.runs = rb.runs = runs;
-    ra.ok = rb.ok = true;
-    std::vector<double> pa, pb;
-    pa.reserve(static_cast<std::size_t>(runs));
-    pb.reserve(static_cast<std::size_t>(runs));
-    auto run_one = [&](BenchResult& r, std::vector<double>& per_op,
-                       const std::function<RunOutcome(std::size_t)>& fn,
-                       int i) {
-        RunOutcome o = fn(iters);
-        if (!o.ok) {
-            std::fprintf(stderr, "BENCH FAILURE: %s run %d\n",
-                         r.name.c_str(), i);
-            r.ok = false;
-            return;
-        }
-        per_op.push_back(o.ns / static_cast<double>(iters));
-        r.checksum = o.checksum;
-    };
-    for (int i = 0; i < runs; ++i) {
-        if (i % 2 == 0) {
-            run_one(ra, pa, fn_a, i);
-            run_one(rb, pb, fn_b, i);
-        } else {
-            run_one(rb, pb, fn_b, i);
-            run_one(ra, pa, fn_a, i);
-        }
-        if (!ra.ok || !rb.ok) return {ra, rb};
-    }
-    fill_stats(ra, pa);
-    fill_stats(rb, pb);
-    return {ra, rb};
-}
-
-// msgs_per_op converts operations to payload messages
-// (a ping-pong round trip carries 2 messages).
-inline void print_result(const BenchResult& r, double msgs_per_op,
-                         const char* op_name) {
-    if (!r.ok) g_failed = true;
-    const double ops_s = r.median_ns > 0.0 ? 1e9 / r.median_ns : 0.0;
-    const double msgs_s = ops_s * msgs_per_op;
-    std::printf(
-        "%-46s iters=%-8zu runs=%d median=%10.1f ns/%s  min=%10.1f  "
-        "max=%10.1f  spread=%5.1f%%  %12.0f %s/s  %12.0f msg/s  "
-        "checksum=%llu\n",
-        r.name.c_str(), r.iters, r.runs, r.median_ns, op_name, r.min_ns,
-        r.max_ns, r.spread_pct, ops_s, op_name, msgs_s,
-        static_cast<unsigned long long>(r.checksum));
-    std::printf(
-        "CSV,%s,%zu,%d,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%llu\n",
-        r.name.c_str(), r.iters, r.runs, r.median_ns, r.min_ns, r.max_ns,
-        r.spread_pct, ops_s, msgs_s,
-        static_cast<unsigned long long>(r.checksum));
-    std::fflush(stdout);
-}
-
-inline double now_ns() {
-    return static_cast<double>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+inline void require(bool ok, const char* what) {
+    if (!ok) bench_fail(what);
 }
 
 // ------------------------------------------------------------------
@@ -196,9 +59,10 @@ inline double now_ns() {
 // ------------------------------------------------------------------
 // Payload layout: first 8 bytes hold a little-endian
 // sequence number, the remaining bytes a fixed pattern.
-// Receivers verify the sequence number and fold every byte
-// into a sum, so no measured work can be optimized away
-// and parley/baseline checksums are directly comparable.
+// Receivers verify the sequence number and fold every
+// byte into a sum, so no measured work can be optimized
+// away and parley/baseline checksums are directly
+// comparable.
 
 inline std::string make_payload(std::size_t size) {
     std::string p(size, '\0');
@@ -617,14 +481,204 @@ inline void alloc_reset() {
     alloc_bytes().store(0, std::memory_order_relaxed);
 }
 
-// Section entry points.
-void bench_memory();
-void bench_tcp();
-void bench_mp();
-void bench_handshake();
-void bench_alloc();
+// ------------------------------------------------------------------
+// Lockstep ping-pong sessions (single thread)
+// ------------------------------------------------------------------
+// One round is one round trip (2 payload messages). Both
+// endpoints live on the calling thread; the in-memory
+// queues always hold the bytes before the matching
+// receive, so nothing blocks. round() verifies payload
+// size and sequence on both receives and folds every
+// byte into `sink` when `accumulate` is set.
 
-extern std::uint64_t g_sink;
+using str_a = parley::endpoint<str_proto, parley::memory_transport>;
+using str_b =
+    parley::endpoint<parley::dual_t<str_proto>, parley::memory_transport>;
+
+struct ParleyLockstepSession {
+    std::optional<str_a> a;
+    std::optional<str_b> b;
+    std::string payload;
+    std::uint64_t seq = 0;
+
+    explicit ParleyLockstepSession(std::size_t size)
+        : payload(make_payload(size)) {
+        auto pair = parley::make_pair<str_proto>();
+        a.emplace(std::move(pair.first));
+        b.emplace(std::move(pair.second));
+    }
+
+    bool round(std::uint64_t& sink, bool accumulate) {
+        const std::uint64_t s = seq++;
+        set_seq(payload, s);
+        auto a1 = std::move(*a).send(payload);
+        if (!a1) return false;
+        auto b1 = std::move(*b).recv();
+        if (!b1) return false;
+        auto got_b = std::move(b1).value();
+        if (got_b.msg.size() != payload.size() || get_seq(got_b.msg) != s)
+            return false;
+        if (accumulate) sink += sum_bytes(got_b.msg);
+        auto b_next = std::move(got_b.next);
+        auto b2 = std::move(b_next).send(got_b.msg);
+        if (!b2) return false;
+        auto a2 = std::move(a1).value().recv();
+        if (!a2) return false;
+        auto got_a = std::move(a2).value();
+        if (got_a.msg.size() != payload.size() || get_seq(got_a.msg) != s)
+            return false;
+        if (accumulate) sink += sum_bytes(got_a.msg);
+        a.emplace(std::move(got_a.next));
+        b.emplace(std::move(b2).value());
+        return true;
+    }
+
+    bool warmup(std::size_t rounds) {
+        std::uint64_t sink = 0;
+        for (std::size_t i = 0; i < rounds; ++i)
+            if (!round(sink, false)) return false;
+        return true;
+    }
+};
+
+using fixed_a = parley::endpoint<fixed_proto, parley::memory_transport>;
+using fixed_b =
+    parley::endpoint<parley::dual_t<fixed_proto>, parley::memory_transport>;
+
+struct FixedLockstepSession {
+    std::optional<fixed_a> a;
+    std::optional<fixed_b> b;
+    std::uint32_t seq = 0;
+
+    FixedLockstepSession() {
+        auto pair = parley::make_pair<fixed_proto>();
+        a.emplace(std::move(pair.first));
+        b.emplace(std::move(pair.second));
+    }
+
+    bool round(std::uint64_t& sink, bool accumulate) {
+        const std::uint32_t s = seq++;
+        auto a1 = std::move(*a).send(M{s});
+        if (!a1) return false;
+        auto b1 = std::move(*b).recv();
+        if (!b1) return false;
+        auto got_b = std::move(b1).value();
+        if (got_b.msg.n != s) return false;
+        if (accumulate) sink += got_b.msg.n;
+        auto b_next = std::move(got_b.next);
+        auto b2 = std::move(b_next).send(M{s});
+        if (!b2) return false;
+        auto a2 = std::move(a1).value().recv();
+        if (!a2) return false;
+        auto got_a = std::move(a2).value();
+        if (got_a.msg.n != s) return false;
+        if (accumulate) sink += got_a.msg.n;
+        a.emplace(std::move(got_a.next));
+        b.emplace(std::move(b2).value());
+        return true;
+    }
+
+    bool warmup(std::size_t rounds) {
+        std::uint64_t sink = 0;
+        for (std::size_t i = 0; i < rounds; ++i)
+            if (!round(sink, false)) return false;
+        return true;
+    }
+};
+
+struct BaselineLockstepSession {
+    PipeEnd client;
+    PipeEnd server;
+    std::vector<std::uint8_t> payload;
+    std::vector<std::uint8_t> frame, recv_s, recv_c;
+    std::uint64_t seq = 0;
+
+    explicit BaselineLockstepSession(std::size_t size) : payload(size) {
+        auto pair = make_pipe_pair();
+        client = std::move(pair.first);
+        server = std::move(pair.second);
+        for (std::size_t j = 8; j < size; ++j)
+            payload[j] = static_cast<std::uint8_t>((j * 31 + 7) & 0xff);
+    }
+
+    bool round(std::uint64_t& sink, bool accumulate) {
+        const std::uint64_t s = seq++;
+        set_seq(payload.data(), s);
+        if (!write_frame(client, frame, payload.data(), payload.size()))
+            return false;
+        if (!read_frame(server, recv_s)) return false;
+        if (recv_s.size() != payload.size() || get_seq(recv_s.data()) != s)
+            return false;
+        if (accumulate) sink += sum_bytes(recv_s.data(), recv_s.size());
+        if (!write_frame(server, frame, recv_s.data(), recv_s.size()))
+            return false;
+        if (!read_frame(client, recv_c)) return false;
+        if (recv_c.size() != payload.size() || get_seq(recv_c.data()) != s)
+            return false;
+        if (accumulate) sink += sum_bytes(recv_c.data(), recv_c.size());
+        return true;
+    }
+
+    bool warmup(std::size_t rounds) {
+        std::uint64_t sink = 0;
+        for (std::size_t i = 0; i < rounds; ++i)
+            if (!round(sink, false)) return false;
+        return true;
+    }
+};
+
+// ------------------------------------------------------------------
+// Multiparty sessions (defined in bench_mp.cxx)
+// ------------------------------------------------------------------
+// One cycle is select(Query) + Request + LogEntry +
+// Response (3 payload messages, 5 frames). cycle()
+// verifies the response sequence and folds it into
+// `sink` when `accumulate` is set; the peer roles
+// verify every sequence they receive. finish() runs
+// the Quit sequence, joins any peer threads, and
+// verifies the served/entry counts.
+
+class MpThreadedSession {
+public:
+    MpThreadedSession();
+    ~MpThreadedSession();
+    MpThreadedSession(const MpThreadedSession&) = delete;
+    MpThreadedSession& operator=(const MpThreadedSession&) = delete;
+
+    bool warmup(std::size_t cycles);
+    bool cycle(std::uint64_t& sink, bool accumulate);
+    bool finish();
+    std::uint64_t peer_sink() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+class MpLockstepSession {
+public:
+    MpLockstepSession();
+    ~MpLockstepSession();
+    MpLockstepSession(const MpLockstepSession&) = delete;
+    MpLockstepSession& operator=(const MpLockstepSession&) = delete;
+
+    bool warmup(std::size_t cycles);
+    bool cycle(std::uint64_t& sink, bool accumulate);
+    bool finish();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Verification pass entry points (one per section file).
+// Each runs fixed round counts with full payload
+// verification and aborts on any mismatch; parley and
+// baseline checksums must agree where both exist.
+void verify_pingpong();
+void verify_mp();
+void verify_handshake();
+void verify_alloc();
 
 }  // namespace bench
 
