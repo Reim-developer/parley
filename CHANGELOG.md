@@ -1,5 +1,103 @@
 # Changelog
 
+## 0.6.0
+
+Hardening round toward 1.0.0: API freeze audit,
+adversarial testing expansion, diagnostics
+completeness, multiparty chaos tests, and a
+compile-time budget. The wire format, framing, and
+fingerprint encoding are unchanged; a 0.6.0 peer
+interoperates with a 0.5.0 peer.
+
+Breaking changes (pre-1.0 bold fixes; each is a
+compile-time or error-value change, never a wire
+change):
+
+- Degenerate protocol shapes are rejected at compile
+  time: a bare `branch<...>` / `lbranch<...>` outside
+  a choice, and empty `select<>` / `offer<>` /
+  `lselect<>` / `loffer<>` / `gchoice<>` no longer
+  form valid protocols (regression 014).
+- `parley::seq_t` is removed; `seq` is the
+  composition alias. `seq_impl` moved to
+  `parley::detail`, matching `gseq_impl` and
+  `lseq_impl`.
+- The subtype failure records moved from
+  `parley::detail` to `parley::`: `subtype_fail_kind`,
+  `subtype_failure`, `subtype_success`. Code naming
+  the `detail::` forms must update.
+- The subtype depth budget is 128 assumed state pairs
+  (was 512), so over-deep checks report the parley
+  diagnostic instead of a compiler
+  instantiation-depth error.
+- `result<T, E>` combinators preserve a custom error
+  type `E` through `and_then`, `transform`, `or_else`,
+  and `map_error`; `transform` no longer resets `E` to
+  `parley::error`. A chain that changes the error type
+  is a compile-time error (regression 006).
+- `memory_transport::send_bytes` returns false after
+  `close()` (regression 010).
+- Async operations contain synchronous transport
+  throws as `error::transport_error`, and a duplicate
+  completion no longer overwrites the first outcome
+  (regression 013).
+
+Fixed:
+
+- Sender frame limit: with `MaxFrame` above the wire
+  limit, an over-limit payload passed the check and
+  its length was truncated on the wire; the effective
+  limit is now `min(MaxFrame, 0xffffffff)`
+  (regression 007).
+- `codec<std::vector<T>>::decode` bounds the element
+  count by the full field size before reserving, maps
+  allocation failure to `decode_failed`, and decodes
+  into a heap element slot so the decode frame is not
+  sized by `sizeof(T)` (regression 008).
+- An out-of-range `recv_status` from a transport is
+  `error::transport_error` instead of falling through
+  the receive loop (regression 009).
+- Out-of-range multiparty hub roles yield a closed
+  channel instead of indexing hub state out of bounds
+  (regression 011).
+- A moved-from async awaitable resumes with
+  `error::invalid_state` instead of dereferencing null
+  operation state (regression 012).
+- Diagnostics shadowed by harder errors are now
+  curated: bare-branch heads, loop bodies returning
+  non-outcome values, and `recv_then` continuations
+  returning plain values report their dedicated
+  messages.
+
+Added:
+
+- Hostile-peer test suites (sync, async, multiparty):
+  truncation at every frame boundary, branch-index
+  violations, label payload confusion, handshake
+  abuse, adversarial codec payloads, lying transports,
+  and endpoint reuse after every error class.
+- `fuzz_handshake` libFuzzer target for the hello
+  parser, with a generated seed corpus
+  (`gen_handshake_corpus`). Local session: 486191
+  runs, no crashes.
+- Multiparty chaos tests over a three-node simulnetx
+  TCP mesh: per-link loss/reorder/jitter profiles,
+  determinism double-runs with pinned trace hashes,
+  and a logger node-death scenario.
+- Compile-time budgets: representative translation
+  units (binary protocol, multiparty projection,
+  async chain, subtyping) with pinned wall-time
+  budgets under `PARLEY_COMPILE_BUDGET`.
+- 79 compile-fail cases; the suite now pins 121
+  curated diagnostics.
+- A handshake steady-state allocation pin: handshaked
+  sessions allocate zero after warm-up, as plain
+  sessions do.
+- `docs/stability.md` rewritten as the 1.0.0 contract
+  draft: enumerated stability surface and explicit
+  non-guarantees. `docs/api.md` documents every public
+  name.
+
 ## 0.5.0
 
 Protocol subtyping and version handshake. No breaking

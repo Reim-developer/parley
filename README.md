@@ -19,12 +19,12 @@ compile-time errors.
 CMake 3.16 or later:
 
 ```cmake
-find_package(parley 0.5 REQUIRED)
+find_package(parley 0.6 REQUIRED)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
 
 The package config uses SameMinorVersion compatibility:
-`find_package(parley 0.5)` accepts 0.5.x and rejects 0.6.
+`find_package(parley 0.6)` accepts 0.6.x and rejects 0.7.
 The `parley::parley` target propagates the C++17
 requirement to consumers.
 
@@ -34,7 +34,7 @@ requirement to consumers.
 include(FetchContent)
 FetchContent_Declare(parley
     GIT_REPOSITORY https://github.com/Reim-developer/parley
-    GIT_TAG v0.5.0)
+    GIT_TAG v0.6.0)
 FetchContent_MakeAvailable(parley)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
@@ -48,11 +48,11 @@ Bzlmod (Bazel 7 or later), via a git override until
 parley is published to a registry:
 
 ```python
-bazel_dep(name = "parley", version = "0.5.0")
+bazel_dep(name = "parley", version = "0.6.0")
 git_override(
     module_name = "parley",
     remote = "https://github.com/Reim-developer/parley",
-    tag = "v0.5.0",
+    tag = "v0.6.0",
 )
 ```
 
