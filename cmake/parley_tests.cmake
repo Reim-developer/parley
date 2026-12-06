@@ -208,6 +208,9 @@ parley_compile_fail_test(unguarded_grec
 parley_compile_fail_test(nonprojectable_choice
     nonprojectable_choice.cxx
     "parley: global choice is not projectable")
+parley_compile_fail_test(projection_reordered_merge
+    projection_reordered_merge.cxx
+    "parley: global choice is not projectable")
 parley_compile_fail_test(mp_send_wrong_role
     mp_send_wrong_role.cxx
     "parley: protocol expects send to a different role here")

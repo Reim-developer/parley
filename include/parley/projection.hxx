@@ -10,11 +10,15 @@
 // which branch was taken:
 //
 //   - If the role's branch projections merge into one local
-//     type (identical types; offers from one selector merged
-//     branch-wise; sends/receives to one role merged by
-//     continuation), the role needs no notification, except
-//     where the merge inserts an offer of From's selection
-//     after an action that does not consume it.
+//     type (identical types; offers from one selector with
+//     identical label sequences merged branch-wise by label;
+//     sends/receives to one role merged by continuation),
+//     the role needs no notification, except where the merge
+//     inserts an offer of From's selection after an action
+//     that does not consume it. Offers whose label sequences
+//     differ do not merge: selection frames carry positional
+//     indices, so a merged offer must preserve the
+//     selector's branch order.
 //   - Otherwise, if the role is informed by From at its
 //     next action (it sends to, receives from, or offers
 //     from From, ends, or loops), an offer of From's
@@ -319,6 +323,14 @@ struct conts_for_label<Label, type_list<>, type_list<>> {
     using labels = type_list<>;
 };
 
+template <class Head, class List>
+struct list_prepend;
+
+template <class Head, class... Ts>
+struct list_prepend<Head, type_list<Ts...>> {
+    using type = type_list<Head, Ts...>;
+};
+
 template <class Label, class P, class... Ps, class L, class... Ls>
 struct conts_for_label<Label, type_list<P, Ps...>, type_list<L, Ls...>> {
 private:
@@ -327,11 +339,12 @@ private:
 public:
     using conts = std::conditional_t<
         has_label_v<P, Label>,
-        type_list<typename cont_for_label<P, Label>::type,
-                  typename rest::conts>,
+        typename list_prepend<typename cont_for_label<P, Label>::type,
+                              typename rest::conts>::type,
         typename rest::conts>;
     using labels = std::conditional_t<has_label_v<P, Label>,
-                                      type_list<L, typename rest::labels>,
+                                      typename list_prepend<
+                                          L, typename rest::labels>::type,
                                       typename rest::labels>;
 };
 
@@ -429,9 +442,24 @@ struct merge_all {
     using type = typename merge_all_impl<List, Labels, F>::type;
 };
 
-// All loffer<From2, ...> with one From2: union merge.
+// All loffer<From2, ...> with one From2: branch-wise
+// merge by label. The offers must carry identical label
+// sequences: selection frames are positional indices
+// into the selector's branch order, so merging offers
+// whose label orders differ would misread selections.
+// Differing sequences do not merge; the choice then
+// requires selection insertion (when the role is
+// informed by the outer selector) or is not projectable.
+template <class List, class Labels, class F, bool SameSequences>
+struct merge_dispatch_offers_impl;
+
 template <class List, class Labels, class F>
-struct merge_dispatch_offers {
+struct merge_dispatch_offers_impl<List, Labels, F, false> {
+    using type = merge_fail;
+};
+
+template <class List, class Labels, class F>
+struct merge_dispatch_offers_impl<List, Labels, F, true> {
     using from = typename loffer_from<list_first_t<List>>::type;
     using merged = typename merge_branches<
         typename union_labels<List>::type, List, Labels, F, true>::type;
@@ -442,6 +470,12 @@ struct merge_dispatch_offers {
                  merge_needs<merged>::value>,
         merge_fail>;
 };
+
+template <class List, class Labels, class F>
+struct merge_dispatch_offers
+    : merge_dispatch_offers_impl<
+          List, Labels, F,
+          all_trait_same<List, branch_labels>::value> {};
 
 // All lsend<S, M, ...>: merge continuations with insertion.
 template <class List, class Labels, class F>
