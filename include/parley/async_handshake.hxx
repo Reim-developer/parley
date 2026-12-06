@@ -289,50 +289,109 @@ struct handshake_builder {
     }
 };
 
+// Async handshake implementations dispatch on protocol
+// validity, as the synchronous handshake does: an
+// invalid protocol reaches the co_handshake diagnostic
+// without instantiating an async endpoint over the
+// invalid type.
+template <class P, class T, std::size_t MaxFrame, bool Valid>
+struct co_handshake_impl;
+
+template <class P, class T, std::size_t MaxFrame>
+struct co_handshake_impl<P, T, MaxFrame, true> {
+    using endpoint_type = async_endpoint<P, T, MaxFrame>;
+
+    static task<result<endpoint_type>> run(T transport,
+                                           cancellation_token token) {
+        check_predecessor<P>();
+        using channel_type = binary_channel<T>;
+        auto st = std::make_shared<hello_op_state<channel_type>>(
+            channel_type{std::move(transport)}, hello_for<P>());
+        co_return co_await hello_awaitable<
+            channel_type,
+            handshake_builder<P, predecessor_t<P>, T, MaxFrame>>{
+            std::move(st), std::move(token), {}};
+    }
+};
+
+template <class P, class T, std::size_t MaxFrame>
+struct co_handshake_impl<P, T, MaxFrame, false> {
+    static_assert(is_protocol_v<P>,
+                  "parley: co_handshake<P> requires a protocol type");
+    static_assert(vars_bound_v<P>,
+                  "parley: protocol has an unbound var; every var<L> "
+                  "must appear inside a rec<L, ...>");
+
+    using endpoint_type = async_endpoint<end, T, MaxFrame>;
+
+    static task<result<endpoint_type>> run(T, cancellation_token) {
+        co_return error_info{error::transport_error, 0, 0};
+    }
+};
+
+template <class P, class Q, class T, std::size_t MaxFrame, bool Valid>
+struct co_handshake_as_impl;
+
+template <class P, class Q, class T, std::size_t MaxFrame>
+struct co_handshake_as_impl<P, Q, T, MaxFrame, true> {
+    using endpoint_type = async_endpoint<Q, T, MaxFrame>;
+
+    static task<result<endpoint_type>> run(T transport,
+                                           cancellation_token token) {
+        assert_subtype<P, Q>();
+        using channel_type = binary_channel<T>;
+        hello mine;
+        mine.version = protocol_version_v<Q>;
+        mine.fingerprint = protocol_fingerprint_v<Q>;
+        mine.compat = protocol_fingerprint_v<P>;
+        auto st = std::make_shared<hello_op_state<channel_type>>(
+            channel_type{std::move(transport)}, mine);
+        co_return co_await hello_awaitable<
+            channel_type, handshake_builder<Q, void, T, MaxFrame>>{
+            std::move(st), std::move(token), {}};
+    }
+};
+
+template <class P, class Q, class T, std::size_t MaxFrame>
+struct co_handshake_as_impl<P, Q, T, MaxFrame, false> {
+    static_assert(is_protocol_v<P> && is_protocol_v<Q>,
+                  "parley: co_handshake_as<P, Q> requires protocol types");
+    static_assert(vars_bound_v<Q>,
+                  "parley: protocol has an unbound var; every var<L> "
+                  "must appear inside a rec<L, ...>");
+
+    using endpoint_type = async_endpoint<end, T, MaxFrame>;
+
+    static task<result<endpoint_type>> run(T, cancellation_token) {
+        co_return error_info{error::transport_error, 0, 0};
+    }
+};
+
 }  // namespace detail
 
 template <class P, std::size_t MaxFrame = default_max_frame, class T>
-task<result<async_endpoint<P, std::decay_t<T>, MaxFrame>>> co_handshake(
-    T&& transport, cancellation_token token = {}) {
-    static_assert(detail::is_protocol_v<P>,
-                  "parley: co_handshake<P> requires a protocol type");
-    static_assert(detail::vars_bound_v<P>,
-                  "parley: protocol has an unbound var; every var<L> "
-                  "must appear inside a rec<L, ...>");
-    detail::check_predecessor<P>();
-    using transport_type = std::decay_t<T>;
-    using channel_type = detail::binary_channel<transport_type>;
-    auto st = std::make_shared<detail::hello_op_state<channel_type>>(
-        channel_type{std::forward<T>(transport)}, detail::hello_for<P>());
-    co_return co_await detail::hello_awaitable<
-        channel_type,
-        detail::handshake_builder<P, predecessor_t<P>, transport_type,
-                                  MaxFrame>>{
-        std::move(st), std::move(token), {}};
+auto co_handshake(T&& transport, cancellation_token token = {})
+    -> task<result<typename detail::co_handshake_impl<
+        P, std::decay_t<T>, MaxFrame,
+        detail::is_protocol_v<P> && detail::vars_bound_v<P>>::endpoint_type>> {
+    using impl = detail::co_handshake_impl<
+        P, std::decay_t<T>, MaxFrame,
+        detail::is_protocol_v<P> && detail::vars_bound_v<P>>;
+    return impl::run(std::forward<T>(transport), std::move(token));
 }
 
 template <class P, class Q, std::size_t MaxFrame = default_max_frame,
           class T>
-task<result<async_endpoint<Q, std::decay_t<T>, MaxFrame>>> co_handshake_as(
-    T&& transport, cancellation_token token = {}) {
-    static_assert(detail::is_protocol_v<P> && detail::is_protocol_v<Q>,
-                  "parley: co_handshake_as<P, Q> requires protocol types");
-    static_assert(detail::vars_bound_v<Q>,
-                  "parley: protocol has an unbound var; every var<L> "
-                  "must appear inside a rec<L, ...>");
-    assert_subtype<P, Q>();
-    using transport_type = std::decay_t<T>;
-    using channel_type = detail::binary_channel<transport_type>;
-    detail::hello mine;
-    mine.version = protocol_version_v<Q>;
-    mine.fingerprint = protocol_fingerprint_v<Q>;
-    mine.compat = protocol_fingerprint_v<P>;
-    auto st = std::make_shared<detail::hello_op_state<channel_type>>(
-        channel_type{std::forward<T>(transport)}, mine);
-    co_return co_await detail::hello_awaitable<
-        channel_type,
-        detail::handshake_builder<Q, void, transport_type, MaxFrame>>{
-        std::move(st), std::move(token), {}};
+auto co_handshake_as(T&& transport, cancellation_token token = {})
+    -> task<result<typename detail::co_handshake_as_impl<
+        P, Q, std::decay_t<T>, MaxFrame,
+        detail::is_protocol_v<P> && detail::is_protocol_v<Q> &&
+            detail::vars_bound_v<Q>>::endpoint_type>> {
+    using impl = detail::co_handshake_as_impl<
+        P, Q, std::decay_t<T>, MaxFrame,
+        detail::is_protocol_v<P> && detail::is_protocol_v<Q> &&
+            detail::vars_bound_v<Q>>;
+    return impl::run(std::forward<T>(transport), std::move(token));
 }
 
 }  // namespace parley
