@@ -296,6 +296,13 @@ struct mp_match_return<Visitor, loffer<From, B...>, G, Role, Transport,
 template <class G, class Role, class Transport, std::size_t MaxFrame,
           class Local>
 class mp_endpoint {
+    static_assert(!detail::is_local_protocol_v<Local> ||
+                      detail::lhead_is_action_v<Local>,
+                  "parley: invalid local protocol: lbranch<...> "
+                  "may only appear inside lselect/loffer");
+    static_assert(detail::lchoices_nonempty_v<Local>,
+                  "parley: lselect/loffer must declare at least "
+                  "one branch");
     static_assert(detail::is_local_protocol_v<Local>,
                   "parley: local protocol is not built from parley "
                   "local combinators");

@@ -407,6 +407,13 @@ PARLEY_DETAIL_NOINLINE result<std::uint32_t> core_recv_index(endpoint_state<Tran
 
 template <class P, class Transport, std::size_t MaxFrame>
 class endpoint {
+    static_assert(!detail::is_protocol_v<P> ||
+                      detail::head_is_action_v<P>,
+                  "parley: invalid protocol: branch<...> may only "
+                  "appear inside select/offer");
+    static_assert(detail::choices_nonempty_v<P>,
+                  "parley: select/offer must declare at least "
+                  "one branch");
     static_assert(detail::is_protocol_v<P>,
                   "parley: endpoint protocol is not built from parley "
                   "combinators (send/recv/select/offer/branch/rec/var/end)");

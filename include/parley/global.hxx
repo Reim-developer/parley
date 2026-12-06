@@ -141,12 +141,17 @@ struct is_global_body<gend> : std::true_type {};
 template <class From, class To, class T, class C>
 struct is_global_body<gmsg<From, To, T, C>> : is_global_body<C> {};
 
+// A gbranch is valid only as a gchoice alternative.
+template <class B>
+struct is_gbranch : std::false_type {};
+
 template <class L, class C>
-struct is_global_body<gbranch<L, C>> : is_global_body<C> {};
+struct is_gbranch<gbranch<L, C>> : is_global_body<C> {};
 
 template <class From, class... B>
 struct is_global_body<gchoice<From, B...>>
-    : std::bool_constant<(is_global_body<B>::value && ...)> {};
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (is_gbranch<B>::value && ...)> {};
 
 template <class L, class B>
 struct is_global_body<grec<L, B>> : is_global_body<B> {};
@@ -156,6 +161,27 @@ struct is_global_body<gvar<L>> : std::true_type {};
 
 template <class P>
 inline constexpr bool is_global_body_v = is_global_body<P>::value;
+
+// Every gchoice in P declares at least one branch.
+template <class P>
+struct gchoices_nonempty : std::true_type {};
+
+template <class From, class To, class T, class C>
+struct gchoices_nonempty<gmsg<From, To, T, C>> : gchoices_nonempty<C> {};
+
+template <class L, class C>
+struct gchoices_nonempty<gbranch<L, C>> : gchoices_nonempty<C> {};
+
+template <class From, class... B>
+struct gchoices_nonempty<gchoice<From, B...>>
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (gchoices_nonempty<B>::value && ...)> {};
+
+template <class L, class B>
+struct gchoices_nonempty<grec<L, B>> : gchoices_nonempty<B> {};
+
+template <class P>
+inline constexpr bool gchoices_nonempty_v = gchoices_nonempty<P>::value;
 
 // --- role membership and index ------------------------------------------
 
@@ -364,6 +390,9 @@ struct global {
                   "parley: roles list must not be empty");
     static_assert(detail::roles_distinct<Roles>::value,
                   "parley: duplicate role in roles list");
+    static_assert(detail::gchoices_nonempty_v<Body>,
+                  "parley: gchoice must declare at least one "
+                  "branch");
     static_assert(detail::is_global_body_v<Body>,
                   "parley: global protocol body is not built from "
                   "gmsg/gchoice/grec/gvar/gend");

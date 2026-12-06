@@ -141,16 +141,23 @@ struct is_local_protocol<lsend<To, T, C>> : is_local_protocol<C> {};
 template <class From, class T, class C>
 struct is_local_protocol<lrecv<From, T, C>> : is_local_protocol<C> {};
 
+// An lbranch is valid only as an lselect/loffer
+// alternative.
+template <class B>
+struct is_lbranch : std::false_type {};
+
 template <class L, class C>
-struct is_local_protocol<lbranch<L, C>> : is_local_protocol<C> {};
+struct is_lbranch<lbranch<L, C>> : is_local_protocol<C> {};
 
 template <class Recipients, class... B>
 struct is_local_protocol<lselect<Recipients, B...>>
-    : std::bool_constant<(is_local_protocol<B>::value && ...)> {};
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (is_lbranch<B>::value && ...)> {};
 
 template <class From, class... B>
 struct is_local_protocol<loffer<From, B...>>
-    : std::bool_constant<(is_local_protocol<B>::value && ...)> {};
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (is_lbranch<B>::value && ...)> {};
 
 template <class L, class B>
 struct is_local_protocol<lrec<L, B>> : is_local_protocol<B> {};
@@ -160,6 +167,36 @@ struct is_local_protocol<lvar<L>> : std::true_type {};
 
 template <class P>
 inline constexpr bool is_local_protocol_v = is_local_protocol<P>::value;
+
+// Every lselect/loffer in P declares at least one
+// branch.
+template <class P>
+struct lchoices_nonempty : std::true_type {};
+
+template <class To, class T, class C>
+struct lchoices_nonempty<lsend<To, T, C>> : lchoices_nonempty<C> {};
+
+template <class From, class T, class C>
+struct lchoices_nonempty<lrecv<From, T, C>> : lchoices_nonempty<C> {};
+
+template <class L, class C>
+struct lchoices_nonempty<lbranch<L, C>> : lchoices_nonempty<C> {};
+
+template <class Recipients, class... B>
+struct lchoices_nonempty<lselect<Recipients, B...>>
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (lchoices_nonempty<B>::value && ...)> {};
+
+template <class From, class... B>
+struct lchoices_nonempty<loffer<From, B...>>
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (lchoices_nonempty<B>::value && ...)> {};
+
+template <class L, class B>
+struct lchoices_nonempty<lrec<L, B>> : lchoices_nonempty<B> {};
+
+template <class P>
+inline constexpr bool lchoices_nonempty_v = lchoices_nonempty<P>::value;
 
 template <class P, class... Bound>
 struct lvars_bound : std::true_type {};
@@ -325,6 +362,30 @@ struct lhead_kind_of<loffer<From, B...>>
 
 template <class P>
 inline constexpr lhead_kind lhead_kind_v = lhead_kind_of<lhead_t<P>>::value;
+
+// The unfolded local head is an action, not a bare
+// lbranch.
+template <class H>
+struct lhead_is_action : std::false_type {};
+
+template <>
+struct lhead_is_action<lend> : std::true_type {};
+
+template <class To, class T, class C>
+struct lhead_is_action<lsend<To, T, C>> : std::true_type {};
+
+template <class From, class T, class C>
+struct lhead_is_action<lrecv<From, T, C>> : std::true_type {};
+
+template <class Recipients, class... B>
+struct lhead_is_action<lselect<Recipients, B...>> : std::true_type {};
+
+template <class From, class... B>
+struct lhead_is_action<loffer<From, B...>> : std::true_type {};
+
+template <class P>
+inline constexpr bool lhead_is_action_v =
+    lhead_is_action<lhead_t<P>>::value;
 
 // Peer role of a send/recv/offer head; void otherwise.
 template <class H>

@@ -90,16 +90,23 @@ struct is_protocol<send<T, C>> : is_protocol<C> {};
 template <class T, class C>
 struct is_protocol<recv<T, C>> : is_protocol<C> {};
 
+// A branch is valid only as a select/offer alternative:
+// branch<L, C> alone is not a protocol.
+template <class B>
+struct is_branch : std::false_type {};
+
 template <class L, class C>
-struct is_protocol<branch<L, C>> : is_protocol<C> {};
+struct is_branch<branch<L, C>> : is_protocol<C> {};
 
 template <class... B>
 struct is_protocol<select<B...>>
-    : std::bool_constant<(is_protocol<B>::value && ...)> {};
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (is_branch<B>::value && ...)> {};
 
 template <class... B>
 struct is_protocol<offer<B...>>
-    : std::bool_constant<(is_protocol<B>::value && ...)> {};
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (is_branch<B>::value && ...)> {};
 
 template <class L, class B>
 struct is_protocol<rec<L, B>> : is_protocol<B> {};
@@ -109,6 +116,35 @@ struct is_protocol<var<L>> : std::true_type {};
 
 template <class P>
 inline constexpr bool is_protocol_v = is_protocol<P>::value;
+
+// Every select/offer in P declares at least one branch.
+template <class P>
+struct choices_nonempty : std::true_type {};
+
+template <class T, class C>
+struct choices_nonempty<send<T, C>> : choices_nonempty<C> {};
+
+template <class T, class C>
+struct choices_nonempty<recv<T, C>> : choices_nonempty<C> {};
+
+template <class L, class C>
+struct choices_nonempty<branch<L, C>> : choices_nonempty<C> {};
+
+template <class... B>
+struct choices_nonempty<select<B...>>
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (choices_nonempty<B>::value && ...)> {};
+
+template <class... B>
+struct choices_nonempty<offer<B...>>
+    : std::bool_constant<(sizeof...(B) > 0) &&
+                         (choices_nonempty<B>::value && ...)> {};
+
+template <class L, class B>
+struct choices_nonempty<rec<L, B>> : choices_nonempty<B> {};
+
+template <class P>
+inline constexpr bool choices_nonempty_v = choices_nonempty<P>::value;
 
 // --- label helpers ------------------------------------------------
 
@@ -361,6 +397,30 @@ struct head_kind_of<offer<B...>>
 
 template <class P>
 inline constexpr head_kind head_kind_v = head_kind_of<head_t<P>>::value;
+
+// The unfolded head is an action (send/recv/select/
+// offer/end), not a bare branch or another non-action.
+template <class H>
+struct head_is_action : std::false_type {};
+
+template <>
+struct head_is_action<end> : std::true_type {};
+
+template <class T, class C>
+struct head_is_action<send<T, C>> : std::true_type {};
+
+template <class T, class C>
+struct head_is_action<recv<T, C>> : std::true_type {};
+
+template <class... B>
+struct head_is_action<select<B...>> : std::true_type {};
+
+template <class... B>
+struct head_is_action<offer<B...>> : std::true_type {};
+
+template <class P>
+inline constexpr bool head_is_action_v =
+    head_is_action<head_t<P>>::value;
 
 // Message type of a send/recv head; monostate for other heads
 // so that diagnostics static_asserts can fire in order.
