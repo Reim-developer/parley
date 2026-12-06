@@ -24,6 +24,8 @@
 
 #include "bench_common.hxx"
 
+#include <array>
+
 namespace bench {
 namespace {
 
