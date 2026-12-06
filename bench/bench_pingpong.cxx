@@ -336,6 +336,8 @@ RunOutcome run_baseline_tcp(std::size_t size, std::size_t iters) {
     return {t1 - t0, sink + server_sink, ok && server_ok};
 }
 
+#endif  // _WIN32
+
 std::string bench_name(const char* kind, const char* impl, std::size_t size) {
     char buf[128];
     std::snprintf(buf, sizeof(buf), "%s %s %zuB", kind, impl, size);
@@ -382,8 +384,6 @@ void bench_memory() {
         print_pair(rp, rb, size);
     }
 }
-
-#endif  // _WIN32
 
 void bench_tcp() {
 #ifdef _WIN32

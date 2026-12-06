@@ -47,7 +47,13 @@ std::string cpu_model() {
 void print_env() {
     std::printf("parley bench\n");
     std::printf("parley commit: %s\n", PARLEY_BENCH_COMMIT);
+#if defined(__VERSION__)
     std::printf("compiler: %s\n", __VERSION__);
+#elif defined(_MSC_VER)
+    std::printf("compiler: MSVC %d\n", _MSC_VER);
+#else
+    std::printf("compiler: unknown\n");
+#endif
     std::printf("flags: %s\n", PARLEY_BENCH_FLAGS);
     std::printf("cpu: %s (%u hardware threads)\n", cpu_model().c_str(),
                 std::thread::hardware_concurrency());

@@ -223,19 +223,33 @@ void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
 void* operator new(std::size_t n, std::align_val_t a) {
     bench::alloc_count().fetch_add(1, std::memory_order_relaxed);
     bench::alloc_bytes().fetch_add(n, std::memory_order_relaxed);
+#ifdef _WIN32
+    void* p = _aligned_malloc(n == 0 ? 1 : n,
+                              static_cast<std::size_t>(a));
+    if (p == nullptr) throw std::bad_alloc();
+    return p;
+#else
     void* p = nullptr;
     if (posix_memalign(&p, static_cast<std::size_t>(a), n == 0 ? 1 : n) != 0)
         throw std::bad_alloc();
     return p;
+#endif
 }
 
 void* operator new[](std::size_t n, std::align_val_t a) {
     bench::alloc_count().fetch_add(1, std::memory_order_relaxed);
     bench::alloc_bytes().fetch_add(n, std::memory_order_relaxed);
+#ifdef _WIN32
+    void* p = _aligned_malloc(n == 0 ? 1 : n,
+                              static_cast<std::size_t>(a));
+    if (p == nullptr) throw std::bad_alloc();
+    return p;
+#else
     void* p = nullptr;
     if (posix_memalign(&p, static_cast<std::size_t>(a), n == 0 ? 1 : n) != 0)
         throw std::bad_alloc();
     return p;
+#endif
 }
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -246,6 +260,16 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+#ifdef _WIN32
+void operator delete(void* p, std::align_val_t) noexcept { _aligned_free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept {
+    _aligned_free(p);
+}
+void operator delete[](void* p, std::align_val_t) noexcept { _aligned_free(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
+    _aligned_free(p);
+}
+#else
 void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept {
     std::free(p);
@@ -254,6 +278,7 @@ void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
     std::free(p);
 }
+#endif
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
