@@ -298,6 +298,10 @@ template <>
 struct parley::codec<Auth> : parley::struct_codec<Auth, &Auth::id> {};
 template <>
 struct parley::codec<Welcome> : parley::struct_codec<Welcome, &Welcome::id> {};
+template <>
+struct parley::payload_tag<Auth> : parley::field_tags<std::uint32_t> {};
+template <>
+struct parley::payload_tag<Welcome> : parley::field_tags<std::uint32_t> {};
 
 namespace {
 
@@ -742,4 +746,81 @@ TEST(MpSubtyping, CoerceLocalMidSession) {
     EXPECT_TRUE(replaced.alive());
     (void)server;
     (void)logger;
+}
+
+// --- fingerprints -------------------------------------------------------
+
+namespace {
+
+// g1 with renamed roles and recursion label: role
+// identity is positional and rec labels use de Bruijn
+// indices, so the fingerprint is unchanged.
+struct PeerA {};
+struct PeerB {};
+struct PeerC {};
+struct Again {};
+
+using g1_renamed = parley::global<
+    parley::roles<PeerA, PeerB, PeerC>,
+    parley::gseq<
+        parley::gmsg<PeerA, PeerB, Auth>,
+        parley::gmsg<PeerB, PeerA, Welcome>,
+        parley::grec<
+            Again,
+            parley::gchoice<
+                PeerA,
+                parley::gbranch<Query,
+                                parley::gseq<parley::gmsg<PeerA, PeerB,
+                                                          std::uint32_t>,
+                                             parley::gmsg<PeerB, PeerC,
+                                                          std::uint8_t>,
+                                             parley::gmsg<PeerB, PeerA,
+                                                          std::uint32_t>,
+                                             parley::gvar<Again>>>,
+                parley::gbranch<Quit,
+                                parley::gseq<parley::gmsg<PeerA, PeerB,
+                                                          std::uint32_t>,
+                                             parley::gmsg<PeerB, PeerC,
+                                                          std::uint8_t>>>>>>>;
+
+}  // namespace
+
+TEST(MpFingerprint, PinnedValues) {
+    // Pinned: identical under gcc and clang.
+    EXPECT_EQ(parley::global_fingerprint_v<g1>, 0xf0ab3b14188fb4f6ull);
+    EXPECT_EQ(parley::global_fingerprint_v<g2>, 0xc44b196929cea535ull);
+    EXPECT_EQ((parley::local_fingerprint_v<parley::project_t<g1, Client>,
+                                           roles3>),
+              0x3c95b89991b7dba2ull);
+    EXPECT_EQ((parley::local_fingerprint_v<parley::project_t<g1, Server>,
+                                           roles3>),
+              0x44a4289e7005f5b9ull);
+    EXPECT_EQ((parley::local_fingerprint_v<parley::project_t<g1, Logger>,
+                                           roles3>),
+              0x6b3c0648e6bda6a7ull);
+}
+
+TEST(MpFingerprint, GenerationsDifferWhereProjectionsDiffer) {
+    EXPECT_NE(parley::global_fingerprint_v<g1>,
+              parley::global_fingerprint_v<g2>);
+    // The Logger projection is identical in both
+    // generations, so its local fingerprint is too.
+    EXPECT_EQ((parley::local_fingerprint_v<parley::project_t<g1, Logger>,
+                                           roles3>),
+              (parley::local_fingerprint_v<parley::project_t<g2, Logger>,
+                                           roles3>));
+    EXPECT_NE((parley::local_fingerprint_v<parley::project_t<g1, Client>,
+                                           roles3>),
+              (parley::local_fingerprint_v<parley::project_t<g2, Client>,
+                                           roles3>));
+}
+
+TEST(MpFingerprint, PositionalIdentity) {
+    EXPECT_EQ(parley::global_fingerprint_v<g1_renamed>,
+              parley::global_fingerprint_v<g1>);
+}
+
+TEST(MpFingerprint, BranchOrderMatters) {
+    EXPECT_NE(parley::global_fingerprint_v<g2r>,
+              parley::global_fingerprint_v<g2>);
 }
