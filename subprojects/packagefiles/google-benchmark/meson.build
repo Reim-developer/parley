@@ -2,7 +2,8 @@
 # a wrap patch directory because upstream ships no
 # Meson build. Adapted from the WrapDB google-benchmark
 # port (1.8.4): same source list (unchanged in 1.9.4),
-# test subdirectory omitted.
+# test subdirectory omitted, C++17 (1.9.x uses
+# std::string_view internally).
 
 project(
   'benchmark',
@@ -10,7 +11,7 @@ project(
   version: '1.9.4',
   meson_version: '>=0.54.0',
   default_options: [
-    meson.version().version_compare('>=1.3.0') ? 'cpp_std=gnu++14,c++14' : 'cpp_std=gnu++14',
+    meson.version().version_compare('>=1.3.0') ? 'cpp_std=gnu++17,c++17' : 'cpp_std=gnu++17',
   ],
   license: 'Apache-2.0',
 )
