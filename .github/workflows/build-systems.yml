@@ -1,0 +1,55 @@
+name: Build systems
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-systems-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bazel:
+    name: bazel (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: true
+          repository-cache: true
+      - name: Build and test
+        run: |
+          bazel test //:parley_tests //:parley_async_tests
+          bazel build //:ping_pong
+
+  meson:
+    name: meson (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Meson and Ninja
+        run: pip install meson ninja
+      - name: Setup, build, and test
+        run: |
+          meson setup build -Dtests=true -Dexamples=true
+          meson test -C build --print-errorlogs
+
+  xmake:
+    name: xmake (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Configure, build, and test
+        run: |
+          xmake f -y --tests=y --examples=y -m release
+          xmake build
+          xmake test
