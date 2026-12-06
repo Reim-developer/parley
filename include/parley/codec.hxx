@@ -145,7 +145,11 @@ void encode_into(const T& value, std::vector<std::uint8_t>& out) {
         codec<T>::encode_into(value, out);
     } else {
         const auto bytes = codec<T>::encode(value);
-        out.insert(out.end(), bytes.begin(), bytes.end());
+        const std::size_t old = out.size();
+        out.resize(old + bytes.size());
+        if (!bytes.empty()) {
+            std::memcpy(out.data() + old, bytes.data(), bytes.size());
+        }
     }
 }
 
@@ -482,7 +486,11 @@ template <>
 struct codec<std::string> {
     static void encode_into(const std::string& value,
                             std::vector<std::uint8_t>& out) {
-        out.insert(out.end(), value.begin(), value.end());
+        const std::size_t old = out.size();
+        out.resize(old + value.size());
+        if (!value.empty()) {
+            std::memcpy(out.data() + old, value.data(), value.size());
+        }
     }
     static std::vector<std::uint8_t> encode(const std::string& value) {
         return {value.begin(), value.end()};
@@ -498,7 +506,11 @@ template <>
 struct codec<std::vector<std::uint8_t>> {
     static void encode_into(const std::vector<std::uint8_t>& value,
                             std::vector<std::uint8_t>& out) {
-        out.insert(out.end(), value.begin(), value.end());
+        const std::size_t old = out.size();
+        out.resize(old + value.size());
+        if (!value.empty()) {
+            std::memcpy(out.data() + old, value.data(), value.size());
+        }
     }
     static std::vector<std::uint8_t> encode(
         const std::vector<std::uint8_t>& value) {
