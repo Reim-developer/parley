@@ -1,0 +1,35 @@
+name: Fuzz
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: libFuzzer (ubuntu, clang, C++17)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: |
+          export CXX=clang++
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_STANDARD=17 -DPARLEY_FUZZING=ON -DPARLEY_BUILD_TESTS=OFF -DPARLEY_BUILD_EXAMPLES=OFF
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Fuzz
+        run: |
+          mkdir -p corpus corpus_handshake
+          ./build/fuzz_frame -max_total_time=60 corpus
+          ./build/gen_handshake_corpus corpus_handshake
+          ./build/fuzz_handshake -max_total_time=60 corpus_handshake
