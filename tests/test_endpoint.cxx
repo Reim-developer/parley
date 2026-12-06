@@ -426,4 +426,22 @@ TEST(Endpoint, NonBlockingMemoryTransportReportsClosed) {
     EXPECT_EQ(outcome.status, parley::recv_status::closed);
 }
 
+TEST(Endpoint, TransportAccessorReachesOwnedTransport) {
+    auto [a, b] = parley::make_pair<parley::send<Ping>>();
+    // Configure the owned transport after construction:
+    // non-blocking mode makes the receive poll.
+    b.transport().set_blocking(false);
+    EXPECT_FALSE(b.transport().blocking());
+    auto early = std::move(b).recv();
+    ASSERT_FALSE(early);
+    EXPECT_EQ(early.error(), parley::error::would_block);
+
+    // Shut the session down through the accessor: the
+    // peer's receive reports the close.
+    a.transport().close();
+    auto got = std::move(b).recv();
+    ASSERT_FALSE(got);
+    EXPECT_EQ(got.error(), parley::error::peer_closed);
+}
+
 }  // namespace
