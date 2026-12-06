@@ -16,7 +16,9 @@
 // Fix: for fixed-size element codecs, bound the count
 // by the full field size (prefix + fixed payload)
 // before reserving, and do not reserve more elements
-// than the remaining bytes can hold.
+// than the remaining bytes can hold. The per-element
+// slot is heap-allocated so the decode frame is not
+// sized by sizeof(T) on the rejection path.
 #include <parley/codec.hxx>
 
 #include <array>

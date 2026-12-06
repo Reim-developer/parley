@@ -61,6 +61,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -553,11 +554,15 @@ struct codec<std::vector<T>> {
             value.reserve(count);
             std::size_t pos = 4;
             for (std::uint32_t i = 0; i < count; ++i) {
-                T element{};
-                if (!detail::decode_field_into(data, size, pos, element)) {
+                // Heap-allocate the element slot: a stack
+                // slot would size this frame by sizeof(T)
+                // even on the rejection path.
+                auto element = std::make_unique<T>();
+                if (!detail::decode_field_into(data, size, pos,
+                                               *element)) {
                     return error::decode_failed;
                 }
-                value.push_back(std::move(element));
+                value.push_back(std::move(*element));
             }
             if (pos != size) return error::decode_failed;
         } catch (const std::bad_alloc&) {
