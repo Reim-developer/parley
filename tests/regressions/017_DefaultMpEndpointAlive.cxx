@@ -10,7 +10,10 @@
 // default constructor; moved-from endpoints report
 // alive() == false.
 // Fix: the default constructors clear the alive flag.
+#include <parley/parley.hxx>
+#if defined(__cpp_coroutines) && __cpp_coroutines >= 201902L
 #include <parley/async.hxx>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -32,7 +35,9 @@ TEST(Regression017, DefaultMpEndpointIsNotAlive) {
     EXPECT_EQ(sent.error(), parley::error::invalid_state);
 }
 
+#if defined(__cpp_coroutines) && __cpp_coroutines >= 201902L
 TEST(Regression017, DefaultAsyncMpEndpointIsNotAlive) {
     parley::async_mp_endpoint<g, A> ep;
     EXPECT_FALSE(ep.alive());
 }
+#endif
