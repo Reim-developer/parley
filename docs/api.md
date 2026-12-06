@@ -68,10 +68,27 @@ one side of a session. It is move-only; every operation is
 `result<endpoint<Next, ...>>` (or a `received`/variant
 carrying it). A failed operation also consumes the
 endpoint: the byte stream's state is unknown after a
-failure. The single exception is `error::would_block` from
-a receive operation: the endpoint is not consumed, its
-protocol state is unchanged, and the operation may be
-retried on the same endpoint object. Calling an operation
+failure. Two failures are non-consuming, because no byte
+was lost and the protocol state is unchanged:
+
+- `error::would_block` from a receive operation: the
+  operation may be retried on the same endpoint object;
+  partial frame data is retained across the retry. With
+  the raw endpoint API the retry is a second call on the
+  same object: `auto r = std::move(ep).recv();` followed,
+  on `would_block`, by `std::move(ep).recv()` again —
+  `ep` remains the owner of the session state between
+  the calls. Flow chains expose the same retry as
+  `step.retry()`.
+- `error::frame_too_large` from a send operation whose
+  encoded payload exceeds `MaxFrame`: the limit check
+  fires before any byte is written, so the send may be
+  retried with a smaller payload. A `frame_too_large`
+  reported for a received frame remains consuming. Flow
+  chains record the failure as a chain error; recovery
+  by retry is available on the raw endpoint.
+
+Calling an operation
 on a consumed endpoint returns `error::invalid_state`.
 `alive()` reports whether the endpoint is unconsumed;
 it is the only operation valid on a consumed endpoint.
@@ -127,6 +144,45 @@ error: static assertion failed: parley: protocol has ended; send is not allowed 
 `memory_transport`: `endpoint<P>` and `endpoint<dual_t<P>>`.
 `make_pair<P, Q>()` checks at compile time that `Q` is
 `dual_t<P>`.
+
+Member types: `endpoint::protocol` is `P`,
+`endpoint::transport_type` is `Transport`, and
+`endpoint::max_frame` is `MaxFrame`. In templated code
+that serves both generations of a protocol, generation
+checks compare `::protocol` against the endpoint's own
+view: a server endpoint's protocol is the dual
+(`offer<...>` where the client has `select<...>`), so
+the comparison target is `dual_t<client_protocol>`, not
+the client alias. The endpoint type at a loop state is
+the loop-state endpoint type, which differs from the
+session-start alias; store loop endpoints through
+`auto` or templates rather than naming the start type.
+
+Construction and storage: `endpoint<P, Transport>` is
+constructible from a transport (`endpoint<P, Transport>
+ep{std::move(transport)};`) for sessions without a
+version handshake. An endpoint is not
+default-constructible. A class that owns an endpoint
+across operations stores the endpoint in its loop-state
+type and moves it out for each operation, moving the
+next-state endpoint back in; the type system checks
+each operation, but a code path that fails to restore
+the member leaves a consumed endpoint behind, and the
+next operation returns `error::invalid_state` at
+runtime. `std::optional<endpoint<...>>` provides an
+empty state where one is needed.
+
+`transport()` returns a reference to the owned
+transport, for transport-level control the protocol
+layer does not model: socket options, shutdown from
+another thread, deadlines. The reference is valid while
+the endpoint object is alive; operations move the
+transport into the next-state endpoint, so the
+reference must not be stored across an operation. The
+synchronous endpoint has no cancellation: a blocked
+synchronous receive is released by the transport (a
+shutdown or an idle timeout, see Transports), not by
+the endpoint.
 
 ```cpp
 auto [client, server] = parley::make_pair<client_proto>();
@@ -230,6 +286,44 @@ Steps, OrigEP>`) is the multiparty chain, with
 template forms `send_to<To>(msg)` and `recv_from<From>()`
 remain available on endpoints and chains.
 
+### Session patterns
+
+Binary session types are strict turn-taking: at any
+state, exactly one side has the next operation. Two
+common application shapes need explicit protocol
+structure.
+
+Server-push. On a request/response session (client
+`select`, server `offer`) the server has no turn while
+the client is idle, so server-initiated messages are
+inexpressible on that session. Two patterns apply:
+
+- A second session per client, driven by the server:
+  its own handshake, an application-level correlation
+  (for example a session id issued on the request
+  session), and a server-driven loop of notifications
+  acknowledged by the client. Push is immediate; the
+  cost is a second connection and listener, and
+  ordering between the two sessions is the
+  application's responsibility. `examples/kv_service`
+  implements this pattern.
+- A poll branch in the main loop: the client selects
+  a poll operation and the server replies with pending
+  notifications. Delivery latency is bounded by the
+  poll rate, and idle clients generate poll traffic.
+
+Pipelining. A loop of `send<Req, recv<Rep, var<L>>>`
+admits one request in flight; sending a second request
+before the reply does not compile. Pipelining is a
+phase protocol: a send phase (a loop of request
+branches ending in a flush branch) followed by a reply
+phase (a loop of replies), with `var` returning to the
+outer loop. A nested `rec` may jump to an outer loop
+label with `var<OuterLabel>`. The send phase has no
+receive, so the pipeline discipline is enforced by the
+types; the reply count is application state.
+`examples/kv_service` implements this pattern.
+
 ## Results and errors
 
 Operations return `parley::result<T, error>` (a minimal
@@ -288,7 +382,21 @@ meaningful:
 `frame_too_large (expected 1024, observed 5000)`. The
 sender applies the same limit: sending a payload larger
 than `MaxFrame` returns `frame_too_large` before any byte
-is written.
+is written, and the endpoint remains alive for a retry
+with a smaller payload (see Endpoints). Application
+limits below `MaxFrame` remain necessary where an
+application-level error reply is required instead of a
+parley error: a payload above `MaxFrame` cannot be sent
+at all, so the application error semantics change at
+the limit boundary.
+
+Treat any parley error other than `would_block` (and
+the sender-side `frame_too_large` retry above) as
+session-fatal. The specific code for a peer that went
+away depends on where the failure is observed:
+`peer_closed`, `truncated_frame`, and `transport_error`
+are all transport-class outcomes of the same event, and
+consumers must not match one specific code for it.
 
 Protocol misuse is never in this list: it does not compile.
 
@@ -418,10 +526,16 @@ Customization points:
   with `0xe0`), `std::string`, `std::vector<T>`,
   `std::optional<T>`, `std::array<T, N>`, `std::pair`,
   and `std::tuple`. Two distinct enums with the same
-  underlying type share a tag by default. Struct payloads
-  have no default tag and fail to compile until
-  `payload_tag` is specialized; `parley::field_tags<...>`
-  derives a tag from field types in declaration order.
+  underlying type share a tag by default. When
+  `codec<T>` derives from `parley::struct_codec<T,
+  Fields...>`, the tag derives from the field types in
+  declaration order and no specialization is required;
+  an explicit `payload_tag<T>` specialization takes
+  precedence over the derivation. Struct payloads with
+  a hand-written codec have no default tag and fail to
+  compile until `payload_tag` is specialized;
+  `parley::field_tags<...>` derives a tag from field
+  types in declaration order.
 
 The 64-bit hash detects version skew and
 misconfiguration; it is not authentication, and
@@ -431,7 +545,13 @@ collisions are possible in principle.
 
 `parley::handshake<P>(transport)` exchanges a 22-byte
 hello with the peer before any session byte, verifies
-compatibility, and returns `result<endpoint<P>>`:
+compatibility, and returns `result<endpoint<P>>`. A
+custom frame limit is the second template argument:
+`handshake<P, MaxFrame>(transport)`, and likewise
+`handshake_as<P, Q, MaxFrame>(transport)`,
+`negotiated_handshake<P, MaxFrame>(transport)`, and
+the `co_` forms. The limit applies to the returned
+endpoint.
 
 | Offset | Size | Field |
 |---|---|---|
@@ -454,7 +574,13 @@ local protocol or its declared predecessor.
   alignment. The declaration is checked at compile time.
   The compat fingerprint is the predecessor's
   fingerprint. The older side of a version skew needs no
-  knowledge of the newer protocol.
+  knowledge of the newer protocol. The declaration is
+  per direction: `predecessor<dual_t<P>>` is a separate
+  declaration from `predecessor<P>`, and each side
+  declares the predecessor of its own view
+  (`predecessor<client_v2>` on the client,
+  `predecessor<server_v2>` where
+  `server_v2 = dual_t<client_v2>`).
 - `parley::protocol_version<P>::value` (form
   `parley::protocol_version_v<P>`, default 1) is
   carried in the hello for diagnostics; acceptance is
@@ -507,10 +633,20 @@ error; use `handshake<P>`). The result is
 
 The negotiated path imposes no subtyping relation
 between `P` and its predecessor: each generation is
-spoken in full. A server whose newer protocol widens a
-`select` (a supertype of the older protocol, for which
-the native handshake is ill-formed) serves both
-generations through negotiated dispatch:
+spoken in full. Adding an operation to the choosing
+side — a client widening its `select` with a new
+branch, append-only or not — is a generation change:
+the widened protocol is not a subtype of its
+predecessor, so the native handshake rejects it, and
+both sides serve the two generations through
+negotiated dispatch. The newer client switches to
+`negotiated_handshake` and dispatches to a current- or
+predecessor-generation client object; it does not keep
+the plain handshake of the older generation. The same
+holds in mirror image for a server widening a
+`select` it chooses on (a supertype of the older
+protocol, for which the native handshake is likewise
+ill-formed):
 
 ```cpp
 auto negotiated = parley::negotiated_handshake<S2>(transport);
@@ -546,8 +682,29 @@ std::size_t bytes; }`:
 A `would_block` result may arrive mid-frame; frame
 assembly resumes where it stopped on the next receive.
 The endpoint owns its transport (moved in) and destroys
-it with the endpoint. The shape is checked at compile
+it with the endpoint; `endpoint::transport()` reaches
+the owned transport while the endpoint is alive (see
+Endpoints). The shape is checked at compile
 time with a diagnostic naming the required signatures.
+
+The synchronous contract has no timeout or
+cancellation concept. Bounding a synchronous operation
+against a silent or stalled peer is a transport
+property: a production transport enforces an idle
+timeout (for example a `poll` deadline) and reports
+expiry as `recv_status::error` or send failure, which
+parley surfaces as `error::transport_error` —
+indistinguishable from a hard transport failure.
+Releasing a blocked synchronous receive from another
+thread likewise goes through the transport (socket
+shutdown through `transport()` or through state the
+transport shares with the application). The async
+contract provides cancellation instead; see Async
+endpoints. An async socket transport implements
+`abort()` with `shutdown`, not `close`, so the file
+descriptor cannot be reused while an operation is in
+flight, and still delivers the pending completion
+exactly once.
 
 parley frames every message: a 4-byte little-endian length
 prefix followed by the payload, written with one
@@ -1157,6 +1314,13 @@ An operation's buffers and transport are held by shared
 operation state until the transport's completion runs.
 A completion never touches freed memory and never
 resumes a destroyed coroutine frame.
+
+`async_endpoint::transport()` (and
+`async_mp_endpoint::transport()`) returns the owned
+transport for transport-level control. Call it only
+while no operation is in flight: an in-flight
+operation owns the channel, and the reference is valid
+only while the endpoint object is alive and idle.
 
 Destroying a task whose operation is still pending is
 permitted only when no completion can run concurrently

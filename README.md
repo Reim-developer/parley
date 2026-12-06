@@ -19,12 +19,12 @@ compile-time errors.
 CMake 3.16 or later:
 
 ```cmake
-find_package(parley 0.6 REQUIRED)
+find_package(parley 0.8 REQUIRED)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
 
 The package config uses SameMinorVersion compatibility:
-`find_package(parley 0.6)` accepts 0.6.x and rejects 0.7.
+`find_package(parley 0.8)` accepts 0.8.x and rejects 0.9.
 The `parley::parley` target propagates the C++17
 requirement to consumers.
 
@@ -34,7 +34,7 @@ requirement to consumers.
 include(FetchContent)
 FetchContent_Declare(parley
     GIT_REPOSITORY https://github.com/Reim-developer/parley
-    GIT_TAG v0.6.0)
+    GIT_TAG v0.8.0)
 FetchContent_MakeAvailable(parley)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
@@ -48,11 +48,11 @@ Bzlmod (Bazel 7 or later), via a git override until
 parley is published to a registry:
 
 ```python
-bazel_dep(name = "parley", version = "0.6.0")
+bazel_dep(name = "parley", version = "0.8.0")
 git_override(
     module_name = "parley",
     remote = "https://github.com/Reim-developer/parley",
-    tag = "v0.6.0",
+    tag = "v0.8.0",
 )
 ```
 
@@ -146,7 +146,13 @@ Complete programs are in `examples/`: `ping_pong`,
 `mp_trade`, `mp_two_phase`, and the C++20 async examples
 `async_ping_pong`, `async_file_transfer`, and
 `async_asio_ping_pong` (Asio TCP adapter; builds with
-`-DPARLEY_BUILD_ASIO_EXAMPLE=ON`).
+`-DPARLEY_BUILD_ASIO_EXAMPLE=ON`). The `kv_service`
+example is a complete key-value service over POSIX TCP:
+authentication, pipelined requests, server-push watch
+notifications on a second session, and a v1-to-v2
+protocol evolution served through negotiated-generation
+dispatch, with a self-test that runs scripted scenarios
+on loopback.
 
 ## Concepts
 
@@ -209,7 +215,28 @@ compat fingerprint naming the declared predecessor)
 before any session byte, so a newer peer interoperates
 with an older one and a mismatched peer fails with
 `error::protocol_mismatch`. `co_handshake` is the async
-form.
+form. Adding an operation to the choosing side (a
+client widening its `select`) is a generation change:
+both sides then serve the two generations through
+`negotiated_handshake` and `dispatch`.
+
+Before the first handshake, a protocol needs:
+
+- a codec for every message type (`struct_codec`
+  covers struct payloads);
+- a payload tag for every message type: built in for
+  arithmetic, enum, string, and container payloads,
+  derived from the field list for `struct_codec`
+  payloads, otherwise a `parley::payload_tag<T>`
+  specialization;
+- distinct `parley::label_id<L>` values for branch
+  labels that must be distinguished (the default is 0
+  for every label, and protocols differing only in
+  label identity then fingerprint equally);
+- for version skew, a `parley::predecessor<P>`
+  declaration per direction: the client declares
+  `predecessor<client_v2>`, the server declares
+  `predecessor<server_v2>` for its own view.
 
 **Multiparty.** `global<roles<R...>, Body>` describes a
 conversation among named roles with `gmsg`, `gchoice`,
@@ -333,8 +360,11 @@ failure, protocol violations by the peer (for example an
 out-of-range branch index), and use of a consumed
 endpoint. No runtime failure path exhibits undefined
 behavior. A failed operation consumes the endpoint, with
-one exception: a receive reporting `error::would_block`
-leaves the endpoint unchanged and may be retried.
+two exceptions: a receive reporting `error::would_block`
+leaves the endpoint unchanged and may be retried, and a
+send rejected by the sender-side frame limit
+(`error::frame_too_large` before any byte is written)
+may be retried with a smaller payload.
 
 ## Compiler support
 
@@ -363,6 +393,8 @@ on simulnetx.
 
 - `docs/api.md` — API reference.
 - `docs/stability.md` — stability policy for 0.x.
+- `docs/performance.md` — measured performance
+  characterization.
 
 ## License
 
