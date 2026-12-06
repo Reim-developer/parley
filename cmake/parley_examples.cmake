@@ -34,6 +34,29 @@ foreach(PARLEY_EXAMPLE ${PARLEY_EXAMPLE_LIST})
     endif()
 endforeach()
 
+# The key-value service example: a multi-file
+# application (server, client, self-test) over POSIX
+# TCP. The self-test runs scripted scenarios on
+# loopback, including a v1 client against the v2
+# server through negotiated-generation dispatch.
+if(NOT WIN32)
+    foreach(KV_PROGRAM kv_server kv_client kv_selftest)
+        add_executable(parley_example_${KV_PROGRAM}
+            examples/kv_service/src/${KV_PROGRAM}.cxx)
+        target_include_directories(parley_example_${KV_PROGRAM}
+            PRIVATE examples/kv_service/include)
+        target_link_libraries(parley_example_${KV_PROGRAM}
+            PRIVATE parley Threads::Threads)
+        parley_apply_warnings(parley_example_${KV_PROGRAM})
+    endforeach()
+    if(PARLEY_BUILD_TESTS)
+        add_test(NAME example_kv_selftest
+            COMMAND parley_example_kv_selftest)
+        set_tests_properties(example_kv_selftest
+            PROPERTIES TIMEOUT 120)
+    endif()
+endif()
+
 # The Asio adapter example fetches standalone Asio
 # and is off by default, so the library and the other
 # examples build without it.
