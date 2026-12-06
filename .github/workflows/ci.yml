@@ -75,6 +75,14 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: POSIX sockets example
+        if: runner.os != 'Windows'
+        run: ctest --test-dir build -C Release -R example_posix_sockets --output-on-failure
+
+      - name: Windows IOCP example
+        if: runner.os == 'Windows' && matrix.std == 20
+        run: ctest --test-dir build -C Release -R example_windows_iocp --output-on-failure
+
   sanitizers:
     name: ASan+UBSan (ubuntu, clang, C++17)
     runs-on: ubuntu-latest
