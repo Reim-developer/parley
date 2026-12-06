@@ -108,8 +108,10 @@ jobs:
 
       - name: Fuzz
         run: |
-          mkdir -p corpus
+          mkdir -p corpus corpus_handshake
           ./build/fuzz_frame -max_total_time=60 corpus
+          ./build/gen_handshake_corpus corpus_handshake
+          ./build/fuzz_handshake -max_total_time=60 corpus_handshake
 
   sim-tests:
     name: sim-tests (ubuntu, gcc, C++20)
@@ -131,6 +133,43 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build -R AsyncSim --output-on-failure
+
+  sim-tests-windows:
+    name: sim-tests (windows, msvc, C++20)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DPARLEY_BUILD_SIM_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --target parley_sim_tests
+
+      - name: Test
+        run: ctest --test-dir build -C Release -R AsyncSim --output-on-failure
+
+  compile-budget:
+    name: compile-budget (ubuntu, ${{ matrix.label }}, C++20)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: gcc
+            cxx: g++
+          - label: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          export CXX="${{ matrix.cxx }}"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DPARLEY_COMPILE_BUDGET=ON
+
+      - name: Test
+        run: ctest --test-dir build -R compile_budget --output-on-failure
 
   bazel:
     name: bazel (ubuntu)
