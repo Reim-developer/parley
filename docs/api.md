@@ -318,8 +318,11 @@ transitive, and duality reverses it: `P <: Q` implies
 
 `payload_subtype<T, U>` is a wire relation: every
 encoding of `T` decodes successfully as `U`. The default
-is type identity. Built-in pairs: `bool -> std::uint8_t`
-and `E -> std::underlying_type_t<E>` for enums.
+is type identity. Built-in pairs: `bool -> std::uint8_t`,
+and enums in both directions: `E ->
+std::underlying_type_t<E>` and `std::underlying_type_t<E>
+-> E` (the enum codec accepts any underlying value, so
+both directions decode successfully).
 Encodings that are bit-identical but reinterpret values
 (`std::int32_t` / `std::uint32_t`) are not wire subtypes
 by default. A user specialization of `payload_subtype`
@@ -357,11 +360,9 @@ state pairs at 128; exceeding the budget yields
 `depth_exceeded`. Under C++20, `subtype_of` and
 `wire_compatible_with` concepts mirror the traits.
 
-Subtyping applies to binary protocols. Multiparty
-subtyping is not provided: the binary rules do not lift
-to global protocols directly (a global subtype can
-project to non-subtype local protocols), and
-`mp_endpoint` has no coercion operation.
+Multiparty protocols have a restricted subtyping
+relation, specified under
+[Multiparty sessions](#multiparty-sessions).
 
 ### Coercion
 
@@ -446,9 +447,12 @@ local protocol or its declared predecessor.
 
 - `parley::predecessor<P>::type` (alias
   `parley::predecessor_t<P>`) declares the previous
-  generation of `P`. `P` must be a subtype of its
-  predecessor; the declaration is checked at compile
-  time. The compat fingerprint is the predecessor's
+  generation of `P`. The native handshake requires
+  `wire_compatible_v<P, predecessor_t<P>>`: accepting a
+  predecessor peer natively means speaking `P`'s wire
+  form to it, which is sound only under branch-index
+  alignment. The declaration is checked at compile time.
+  The compat fingerprint is the predecessor's
   fingerprint. The older side of a version skew needs no
   knowledge of the newer protocol.
 - `parley::protocol_version<P>::value` (form
@@ -478,13 +482,46 @@ partial hello cannot be resumed. The async handshake
 One predecessor deep: multi-generation skew is handled
 by upgrading the oldest side, or by bridging with
 `handshake_as` (subtyping is transitive, so a v3
-implementation can speak v1 to a v1 peer). A server
-serving two client generations runs the handshake for
-the older server protocol: it accepts both generations
-and speaks the older protocol to both. Speaking the
-newer protocol to newer clients while accepting older
-ones requires dispatching on the negotiated generation,
-which this version does not provide.
+implementation can speak v1 to a v1 peer).
+
+### Negotiated-generation dispatch
+
+`parley::negotiated_handshake<P>(transport)` performs
+the version handshake and reports the generation both
+sides speak, instead of always speaking the older
+protocol. It requires a declared `predecessor<P>` (a
+negotiated handshake without one is a compile-time
+error; use `handshake<P>`). The result is
+`parley::negotiated_endpoint<P, Transport, MaxFrame>`:
+
+- `generation()` returns a `parley::negotiated_generation`
+  (`current` or `predecessor`): the highest generation
+  the peer speaks, from the peer hello's fingerprint
+  fields.
+- `dispatch(visitor)` calls the visitor with an
+  `endpoint<P>` for the current generation or an
+  `endpoint<predecessor_t<P>>` for the predecessor
+  generation, and returns the visitor's result. The
+  visitor must return the same type for both
+  generations.
+
+The negotiated path imposes no subtyping relation
+between `P` and its predecessor: each generation is
+spoken in full. A server whose newer protocol widens a
+`select` (a supertype of the older protocol, for which
+the native handshake is ill-formed) serves both
+generations through negotiated dispatch:
+
+```cpp
+auto negotiated = parley::negotiated_handshake<S2>(transport);
+if (!negotiated) { /* negotiated.error() */ }
+auto served = std::move(negotiated).value().dispatch(
+    [](auto&& ep) { return serve(std::move(ep)); });
+```
+
+Acceptance and failure behavior match the native
+handshake: a peer speaking neither generation yields
+`error::protocol_mismatch` before any session byte.
 
 ## Transports
 
@@ -652,7 +689,10 @@ Projection of a choice for a role that does not select
 merges the branch projections:
 
 - identical local types merge;
-- offers from the same selector merge branch-wise;
+- offers from the same selector merge branch-wise,
+  matching branches by label; the label sequences must
+  be identical (a merge whose offers order the same
+  labels differently is not projectable);
 - sends/receives involving the same role with the same
   message merge their continuations;
 - recursion binders merge when labels match.
@@ -734,6 +774,168 @@ auto sent = parley::mp_flow(std::move(client))
                 .done();
 ```
 
+### Multiparty subtyping
+
+`parley::mp_is_subtype_v<G2, G>` is the restricted
+multiparty subtyping relation. It holds when all of
+the following hold:
+
+- `G2` and `G` have identical roles lists (same roles,
+  same order);
+- the interaction mapping is equal
+  (`parley::interaction_mapping_equal_v<G2, G>`): the
+  same ordered role pairs exchange messages, and each
+  choice is made by the same role with the same label
+  set;
+- for every role, the projection of `G2` is a local
+  subtype of the projection of `G` under the Gay-Hole
+  rules extended to the local algebra: message heads
+  must name the same peer role, payloads follow
+  `payload_subtype` (send covariant, receive
+  contravariant), selection recipients must be
+  identical, and recursion is coinductive.
+
+`parley::mp_wire_compatible_v<G2, G>` strengthens the
+relation with per-channel branch-index alignment: at
+every choice point, shared labels carry the same
+positional index in both projections.
+
+The relation's boundary: width changes at choice
+points observed by any role (adding or removing a
+branch a role can observe) are outside the relation
+and are rejected. Width evolution is served by
+negotiated generations (below), not by subtyping.
+Expressible refinements are wire-equivalent payload
+changes, continuation refinements, recursion
+refinements, and changes absorbed by projection
+merging.
+
+Diagnostics: `parley::assert_mp_subtype<G2, G>()` and
+`parley::assert_mp_wire_compatible<G2, G>()` produce
+one curated `static_assert` naming the failing role
+and the mismatch kind. The underlying local relation
+is exposed directly: `parley::lis_subtype_v<L2, L>`
+and `parley::lwire_compatible_v<L2, L>` (trait forms
+`parley::lis_subtype` / `parley::lwire_compatible`),
+with `parley::lsubtype_result_t<L2, L>` yielding
+`parley::lsubtype_success` or
+`parley::lsubtype_failure<Kind, L2, L, Label>` with
+`::kind` a `parley::lsubtype_fail_kind`, and
+`parley::assert_lsubtype<L2, L>()` /
+`parley::assert_lwire_compatible<L2, L>()` for curated
+diagnostics. `coerce_local` requires
+`lwire_compatible_v`. Programmatic access:
+`parley::mp_subtype_result_t<G2, G>` is
+`parley::mp_subtype_success` or
+`parley::mp_subtype_failure<Kind, Role, L2, L, Label>`
+with `::kind` a `parley::mp_subtype_fail_kind`
+(`none`, `head_mismatch`, `role_mismatch`,
+`payload_mismatch`, `select_width_mismatch`,
+`offer_width_mismatch`, `recipients_mismatch`,
+`index_mismatch`, `var_mismatch`, `roles_mismatch`,
+`mapping_mismatch`, `invalid_global`,
+`projection_failed`). The trait forms are
+`parley::mp_is_subtype<G2, G>` /
+`parley::mp_wire_compatible<G2, G>`. Under C++20,
+`mp_subtype_of` and `mp_wire_compatible_with` concepts
+mirror the traits. Checks are total: invalid global
+protocols and unprojectable roles yield failure records
+(`invalid_global`, `projection_failed`), never
+instantiation errors.
+
+### Multiparty coercion
+
+`mp_endpoint::coerce<G2>()` rewraps a session-start
+endpoint (local protocol equal to `project_t<G, Role>`)
+as global protocol `G2`, requiring
+`mp_wire_compatible_v<G, G2>`. `coerce_local<NewLocal>()`
+replaces the local protocol with a wire-compatible one
+at any session position. Both preserve the alive flag,
+perform no transport I/O, and produce transport bytes
+identical to the same session run uncoerced. The async
+endpoint provides the same operations. Mid-session
+coercion to a different global protocol is not
+provided: `coerce<G2>` is session-start only, and
+`coerce_local` is a local replacement that does not
+change the session's global protocol.
+
+### Multiparty fingerprints and handshake
+
+`parley::local_fingerprint_v<L, Roles>` is a 64-bit
+FNV-1a hash over a canonical structural encoding of a
+local protocol (head kind, peer role index, payload
+tag, recipients bitmask for selections, de Bruijn
+indices for recursion variables; branch order is
+significant). `parley::global_fingerprint_v<G>` mixes
+the role count and every role's local fingerprint in
+roles-list order. Role identity is positional: role
+names and recursion label names do not contribute, so
+renamed protocols fingerprint equally; label ids and
+payload tags follow the binary fingerprint
+customization points.
+
+`parley::mp_handshake<G, Role>(channel)` exchanges a
+32-byte hello with every other role, in roles-list
+order, before any session byte:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `"PRLY"` |
+| 4 | 2 | protocol version, u16 little-endian, with the high bit (`0x8000`) set as the multiparty marker |
+| 6 | 8 | global fingerprint, u64 little-endian |
+| 14 | 8 | compat fingerprint, u64 little-endian (0 when no predecessor is declared) |
+| 22 | 2 | sender's role index, u16 little-endian |
+| 24 | 8 | sender's local fingerprint, u64 little-endian |
+
+The first 22 bytes share the binary hello layout. A
+binary peer rejects the multiparty hello with
+`error::protocol_mismatch` (the marker bit makes the
+version field differ), and a multiparty peer reading a
+22-byte binary hello reports `truncated_frame`
+(expected 32). No silent cross-mode session is
+possible.
+
+Acceptance, per peer channel: magic and marker bit
+valid, the role index equals the expected peer, and
+the peer speaks a generation the local side accepts:
+its global fingerprint matches that generation and its
+local fingerprint matches the generation's projection
+for its role, or its compat fingerprint matches the
+generation.
+
+- `parley::global_predecessor<G>::type` (alias
+  `parley::global_predecessor_t<G>`) declares the
+  previous generation of `G`. The native handshake
+  requires `mp_wire_compatible_v<G,
+  global_predecessor_t<G>>`, checked at compile time.
+- `parley::global_protocol_version<G>::value` (form
+  `parley::global_protocol_version_v<G>`, default 1) is
+  carried in the hello for diagnostics; acceptance is
+  fingerprint-based.
+- `parley::mp_handshake_as<G2, G, Role>(channel)`
+  declares `G` on the wire with `G2` as its compat
+  protocol and returns an endpoint for `G`. It
+  requires `mp_is_subtype_v<G2, G>`.
+- `parley::mp_negotiated_handshake<G, Role>(channel)`
+  requires a declared `global_predecessor<G>` and
+  identical roles lists between generations. It
+  returns `parley::mp_negotiated_endpoint<G, Role,
+  Transport, MaxFrame>`: `generation()` reports the
+  negotiated `parley::negotiated_generation` — the
+  highest generation every role can speak (each role's
+  speakable set is its own generation and its declared
+  predecessor) — and `dispatch(visitor)` calls the
+  visitor with the endpoint of the negotiated
+  generation. Width evolution (a branch added in the
+  newer generation) is served this way: the newer
+  generation is spoken in full to current peers and
+  the predecessor in full to older peers.
+
+Failure behavior matches the binary handshake: a
+mismatch returns `error::protocol_mismatch` and no
+session byte is exchanged; truncation yields
+`truncated_frame` with the expected size 32.
+
 ## Async endpoints (C++20)
 
 The async layer mirrors the synchronous endpoints with
@@ -803,6 +1005,13 @@ handshake with `error::cancelled` and aborts the
 channel. The exchange runs through one operation state
 with the same exactly-once completion discipline as
 endpoint operations.
+`parley::co_negotiated_handshake<P>(transport, token
+= {})` is the async form of `negotiated_handshake`,
+returning `task<result<parley::async_negotiated_endpoint<P,
+T, MaxFrame>>>`; `co_dispatch(visitor)` calls the
+visitor with the negotiated generation's async endpoint
+and returns a task of the visitor's result (the visitor
+may return a value or a task of it).
 
 ### Operations
 
@@ -1035,6 +1244,24 @@ auto [client, server, logger] =
     parley::make_async_mp_session<auth_log>();
 auto sent = co_await std::move(client).co_send_to(Server{}, Auth{7});
 ```
+
+`parley::co_mp_handshake<G, Role>(channel, token = {})`
+is the async form of `mp_handshake`, returning
+`task<result<async_mp_endpoint<G, Role>>>`; per-peer
+hello exchanges run in roles-list order with
+exactly-once completion, and cancellation finishes
+with `error::cancelled` and aborts the channel.
+`parley::co_mp_handshake_as<G2, G, Role>(channel, token
+= {})` is the async form of `mp_handshake_as`.
+`parley::co_mp_negotiated_handshake<G, Role>(channel,
+token = {})` returns
+`task<result<parley::async_mp_negotiated_endpoint<G,
+Role, T, MaxFrame>>>`; `generation()` reports the
+negotiated generation and `co_dispatch(visitor)` calls
+the visitor with the negotiated generation's endpoint.
+`async_mp_endpoint` also provides `coerce<G2>()` and
+`coerce_local<NewLocal>()` with the synchronous
+endpoint's requirements.
 
 ## C++20 layer
 

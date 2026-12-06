@@ -53,10 +53,30 @@ Every public name documented in `docs/api.md`:
   `subtype_failure`, `subtype_success`, `assert_subtype`,
   `assert_wire_compatible`, `protocol_fingerprint`,
   `protocol_fingerprint_v`, `label_id`, `label_id_v`,
-  `payload_tag`, `payload_tag_v`, `field_tags`.
+  `payload_tag`, `payload_tag_v`, `field_tags`,
+  `mp_is_subtype`, `mp_is_subtype_v`,
+  `mp_wire_compatible`, `mp_wire_compatible_v`,
+  `interaction_mapping_equal`,
+  `interaction_mapping_equal_v`, `mp_subtype_result_t`,
+  `mp_subtype_fail_kind`, `mp_subtype_failure`,
+  `mp_subtype_success`, `assert_mp_subtype`,
+  `assert_mp_wire_compatible`, `lis_subtype`,
+  `lis_subtype_v`, `lwire_compatible`,
+  `lwire_compatible_v`, `lsubtype_result_t`,
+  `lsubtype_fail_kind`, `lsubtype_failure`,
+  `lsubtype_success`, `assert_lsubtype`,
+  `assert_lwire_compatible`, `local_fingerprint`,
+  `local_fingerprint_v`, `global_fingerprint`,
+  `global_fingerprint_v`.
 - Handshake: `handshake`, `handshake_as`, `predecessor`,
   `predecessor_t`, `protocol_version`,
-  `protocol_version_v`.
+  `protocol_version_v`, `negotiated_handshake`,
+  `negotiated_endpoint`, `negotiated_generation`,
+  `mp_handshake`, `mp_handshake_as`,
+  `mp_negotiated_handshake`, `mp_negotiated_endpoint`,
+  `global_predecessor`, `global_predecessor_t`,
+  `global_protocol_version`,
+  `global_protocol_version_v`.
 - Transports: `memory_transport`, `make_memory_pair`,
   `recv_status`, `recv_outcome`, `default_max_frame`, and
   the transport contracts (synchronous, asynchronous,
@@ -65,7 +85,8 @@ Every public name documented in `docs/api.md`:
   `gbranch`, `grec`, `gvar`, `gend`, `gseq`, `project_t`,
   the local combinators `lsend`, `lrecv`, `lselect`,
   `loffer`, `lbranch`, `lrec`, `lvar`, `lend`, `lseq`,
-  `mp_endpoint`, `mp_offered`, `mp_memory_hub`,
+  `mp_endpoint` (including `coerce` and
+  `coerce_local`), `mp_offered`, `mp_memory_hub`,
   `mp_channel`, `make_mp_session`.
 - Async (C++20): `async_endpoint`, `async_mp_endpoint`,
   `task`, `sync_wait`, `cancellation_source`,
@@ -73,13 +94,18 @@ Every public name documented in `docs/api.md`:
   `co_loop`, `co_body`, `co_loop_body`, `co_flow`,
   `co_mp_flow`, `co_flow_chain`, `co_mp_flow_chain`,
   `co_handshake`, `co_handshake_as`,
+  `co_negotiated_handshake`, `async_negotiated_endpoint`,
+  `co_mp_handshake`, `co_mp_handshake_as`,
+  `co_mp_negotiated_handshake`,
+  `async_mp_negotiated_endpoint`,
   `async_memory_transport`, `async_memory_pair`,
   `async_mp_memory_hub`, `async_mp_channel`,
   `make_async_mp_session`, and the async operation
   semantics (consumption, cancellation, lifetime) stated
   in `docs/api.md`.
 - C++20 concepts: `protocol`, `transport`, `subtype_of`,
-  `wire_compatible_with`.
+  `wire_compatible_with`, `mp_subtype_of`,
+  `mp_wire_compatible_with`.
 - Version: `PARLEY_VERSION`, `PARLEY_VERSION_MAJOR`,
   `PARLEY_VERSION_MINOR`, `PARLEY_VERSION_PATCH`,
   `version_major`, `version_minor`, `version_patch`.
@@ -93,9 +119,12 @@ Every public name documented in `docs/api.md`:
 - The fingerprint encoding (canonical structural
   encoding, payload tags, label ids): two parley
   versions compute the same fingerprint for the same
-  protocol and tags.
+  protocol and tags. This includes the local and
+  global multiparty fingerprint encodings.
 - The 22-byte hello format and the handshake acceptance
-  rule.
+  rule, and the 32-byte multiparty hello format (22-byte
+  shared prefix with the multiparty marker bit, role
+  index, local fingerprint) with its acceptance rule.
 
 ### Behavioral guarantees
 
@@ -159,25 +188,65 @@ Every public name documented in `docs/api.md`:
 - The Asio example is example code only: the library
   has no Asio dependency, and the example builds only
   when `PARLEY_BUILD_ASIO_EXAMPLE` is enabled.
-- Multiparty subtyping is not provided; `mp_endpoint`
-  has no coercion operation.
+- The POSIX sockets and Windows IOCP examples are
+  example code only; the library has no dependency on
+  either platform API.
 
 ## Protocol evolution
 
 The supported evolution path is protocol subtyping with
-the version handshake:
+the version handshake, and negotiated generations where
+subtyping does not reach:
 
 - A new protocol generation `P` declares the previous
-  generation through `predecessor<P>`; the declaration
-  requires `P` to be a subtype of its predecessor
-  (internal choice narrows, external choice widens,
-  payloads vary by the wire relation), checked at
-  compile time.
+  generation through `predecessor<P>`. The native
+  handshake requires `P` to be wire-compatible with its
+  predecessor (subtyping with branch-index alignment),
+  checked at compile time, because accepting a
+  predecessor peer natively means speaking `P`'s wire
+  form to it.
 - `handshake<P>` verifies compatibility before any
   session byte through the protocol fingerprint and
   the predecessor's compat fingerprint, so a newer peer
   interoperates with an older one and a mismatched peer
   fails with `error::protocol_mismatch`.
+- `negotiated_handshake<P>` reports the generation both
+  sides speak and dispatches to that generation's
+  endpoint. The negotiated path requires no subtyping
+  relation between generations; each generation is
+  spoken in full.
+
+Multiparty evolution follows the same structure, with
+four contract decisions:
+
+- Roles-list identity: a multiparty session's roles
+  list is part of its identity. Role-set evolution
+  (adding, removing, or reordering roles between
+  generations) is not supported; the multiparty
+  handshake rejects peers whose generation has a
+  different roles list.
+- Width evolution via negotiated generations: the
+  multiparty subtyping relation covers wire-equivalent
+  payload refinements, continuation refinements,
+  recursion refinements, and merge-absorbed changes.
+  Width changes at choice points observed by any role
+  are outside the relation; they are served by
+  `mp_negotiated_handshake`, which speaks each
+  generation in full.
+- Mid-session multiparty coercion is out of scope:
+  `mp_endpoint::coerce<G2>` applies at session start
+  only. `coerce_local` replaces the local protocol
+  with a wire-compatible one and does not change the
+  session's global protocol.
+- Fingerprint identity limits: multiparty fingerprints
+  identify roles positionally (by index in the roles
+  list); role names and recursion label names do not
+  contribute. Branch order is significant. Label ids
+  default to 0 and payload tags follow the binary
+  customization points, so protocols differing only in
+  label identity or in same-underlying enum payloads
+  fingerprint equally unless distinct ids and tags are
+  assigned.
 
 Branch order remains part of the wire format of a
 protocol: a branch selection travels as the branch's
