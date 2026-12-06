@@ -104,3 +104,4 @@
 #include <parley/async_flow.hxx>
 #include <parley/async_loop.hxx>
 #include <parley/async_mp_endpoint.hxx>
+#include <parley/async_mp_handshake.hxx>

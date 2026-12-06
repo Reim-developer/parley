@@ -346,3 +346,406 @@ TEST(AsyncMp, DeadEndpointYieldsInvalidState) {
 }
 
 }  // namespace
+
+// --- handshake sessions ---------------------------------------------------
+
+struct Ping {};
+
+using auth_log_v3 = parley::global<
+    parley::roles<Client, Server, Logger>,
+    parley::gseq<
+        parley::gmsg<Client, Server, Auth>,
+        parley::gmsg<Server, Client, Welcome>,
+        parley::grec<
+            Loop,
+            parley::gchoice<
+                Client,
+                parley::gbranch<Query,
+                                parley::gseq<parley::gmsg<Client, Server,
+                                                          Request>,
+                                             parley::gmsg<Server, Logger,
+                                                          LogEntry>,
+                                             parley::gmsg<Server, Client,
+                                                          Response>,
+                                             parley::gvar<Loop>>>,
+                parley::gbranch<Quit,
+                                parley::gseq<parley::gmsg<Client, Server,
+                                                          Bye>,
+                                             parley::gmsg<Server, Logger,
+                                                          LogEntry>>>,
+                parley::gbranch<Ping,
+                                parley::gseq<parley::gmsg<Client, Server,
+                                                          Request>,
+                                             parley::gmsg<Server, Logger,
+                                                          LogEntry>,
+                                             parley::gvar<Loop>>>>>>>;
+
+namespace parley {
+template <>
+struct payload_tag<Auth> : field_tags<std::uint32_t> {};
+template <>
+struct payload_tag<Welcome> : field_tags<std::uint32_t> {};
+template <>
+struct payload_tag<Request> : field_tags<std::uint32_t> {};
+template <>
+struct payload_tag<Response> : field_tags<std::uint32_t> {};
+template <>
+struct payload_tag<Bye> : field_tags<std::uint32_t> {};
+template <>
+struct payload_tag<LogEntry> : field_tags<std::uint32_t> {};
+template <>
+struct global_predecessor<auth_log_v3> {
+    using type = auth_log;
+};
+}  // namespace parley
+
+using client_ep_v3 = parley::async_mp_endpoint<auth_log_v3, Client>;
+using server_ep_v3 = parley::async_mp_endpoint<auth_log_v3, Server>;
+using logger_ep_v3 = parley::async_mp_endpoint<auth_log_v3, Logger>;
+
+parley::task<parley::result<int>> run_client_v3(client_ep_v3 ep) {
+    auto sent = co_await std::move(ep).co_send_to(Server{}, Auth{7});
+    if (!sent) co_return sent.error_info();
+    auto welcomed =
+        co_await std::move(sent).value().co_recv_from(Server{});
+    if (!welcomed) co_return welcomed.error_info();
+    auto ping = co_await std::move(welcomed).value().next.co_select(
+        Ping{});
+    if (!ping) co_return ping.error_info();
+    auto ping_sent = co_await std::move(ping).value().co_send_to(
+        Server{}, Request{5});
+    if (!ping_sent) co_return ping_sent.error_info();
+    auto sel = co_await std::move(ping_sent).value().co_select(Query{});
+    if (!sel) co_return sel.error_info();
+    auto req = co_await std::move(sel).value().co_send_to(Server{},
+                                                          Request{2});
+    if (!req) co_return req.error_info();
+    auto resp = co_await std::move(req).value().co_recv_from(Server{});
+    if (!resp) co_return resp.error_info();
+    if (resp.value().msg.n != 2) co_return parley::error::decode_failed;
+    auto quit = co_await std::move(resp).value().next.co_select(Quit{});
+    if (!quit) co_return quit.error_info();
+    auto bye = co_await std::move(quit).value().co_send_to(Server{},
+                                                           Bye{3});
+    if (!bye) co_return bye.error_info();
+    co_return 1;
+}
+
+parley::task<parley::result<int>> run_server_v3(server_ep_v3 ep) {
+    auto auth = co_await std::move(ep).co_recv_from(Client{});
+    if (!auth) co_return auth.error_info();
+    auto welcomed = co_await std::move(auth)
+                        .value()
+                        .next.co_send_to(Client{},
+                                         Welcome{auth.value().msg.id});
+    if (!welcomed) co_return welcomed.error_info();
+    int pings = 0;
+    auto looped = co_await parley::co_loop(
+        std::move(welcomed).value(),
+        parley::co_body<int>(
+            [&pings](auto&& ep)
+                -> parley::task<parley::result<
+                    parley::loop_outcome<std::decay_t<decltype(ep)>, int>>> {
+                using ep_t = std::decay_t<decltype(ep)>;
+                co_return co_await std::move(ep).co_match(
+                    parley::overloaded{
+                        parley::handler<Query>(
+                            [](auto&& o)
+                                -> parley::task<parley::result<
+                                    parley::loop_outcome<ep_t, int>>> {
+                                auto req = co_await std::move(o)
+                                               .co_recv_from(Client{});
+                                if (!req) co_return req.error_info();
+                                auto logged = co_await std::move(req)
+                                                  .value()
+                                                  .next.co_send_to(
+                                                      Logger{},
+                                                      LogEntry{req.value()
+                                                                   .msg.n});
+                                if (!logged) co_return logged.error_info();
+                                auto resp = co_await std::move(logged)
+                                                .value()
+                                                .co_send_to(
+                                                    Client{},
+                                                    Response{req.value()
+                                                                 .msg.n});
+                                if (!resp) co_return resp.error_info();
+                                co_return parley::again(
+                                    std::move(resp).value());
+                            }),
+                        parley::handler<Quit>(
+                            [](auto&& o)
+                                -> parley::task<parley::result<
+                                    parley::loop_outcome<ep_t, int>>> {
+                                auto bye = co_await std::move(o)
+                                               .co_recv_from(Client{});
+                                if (!bye) co_return bye.error_info();
+                                auto logged = co_await std::move(bye)
+                                                  .value()
+                                                  .next.co_send_to(
+                                                      Logger{},
+                                                      LogEntry{bye.value()
+                                                                   .msg.n});
+                                if (!logged) co_return logged.error_info();
+                                co_return parley::done(0);
+                            }),
+                        parley::handler<Ping>(
+                            [&pings](auto&& o)
+                                -> parley::task<parley::result<
+                                    parley::loop_outcome<ep_t, int>>> {
+                                auto ping = co_await std::move(o)
+                                                .co_recv_from(Client{});
+                                if (!ping) co_return ping.error_info();
+                                ++pings;
+                                auto logged = co_await std::move(ping)
+                                                  .value()
+                                                  .next.co_send_to(
+                                                      Logger{},
+                                                      LogEntry{ping.value()
+                                                                   .msg.n});
+                                if (!logged) co_return logged.error_info();
+                                co_return parley::again(
+                                    std::move(logged).value());
+                            })});
+            }));
+    if (!looped) co_return looped.error_info();
+    co_return pings;
+}
+
+parley::task<parley::result<std::vector<std::uint32_t>>> run_logger_v3(
+    logger_ep_v3 ep) {
+    std::vector<std::uint32_t> entries;
+    auto looped = co_await parley::co_loop(
+        std::move(ep),
+        [&entries](auto&& at_recv)
+            -> parley::task<parley::result<parley::loop_outcome<
+                std::decay_t<decltype(at_recv)>,
+                std::vector<std::uint32_t>>>> {
+            using ep_t = std::decay_t<decltype(at_recv)>;
+            auto entry = co_await std::move(at_recv).co_recv_from(Server{});
+            if (!entry) co_return entry.error_info();
+            entries.push_back(entry.value().msg.n);
+            co_return co_await std::move(entry).value().next.co_match(
+                parley::overloaded{
+                    parley::handler<Query>(
+                        [](auto&& o)
+                            -> parley::task<parley::result<
+                                parley::loop_outcome<
+                                    ep_t, std::vector<std::uint32_t>>>> {
+                            co_return parley::again(std::move(o));
+                        }),
+                    parley::handler<Quit>(
+                        [&entries](auto&&)
+                            -> parley::task<parley::result<
+                                parley::loop_outcome<
+                                    ep_t, std::vector<std::uint32_t>>>> {
+                            co_return parley::done(entries);
+                        }),
+                    parley::handler<Ping>(
+                        [](auto&& o)
+                            -> parley::task<parley::result<
+                                parley::loop_outcome<
+                                    ep_t, std::vector<std::uint32_t>>>> {
+                            co_return parley::again(std::move(o));
+                        })});
+        });
+    if (!looped) co_return looped.error_info();
+    co_return std::move(looped).value();
+}
+
+TEST(AsyncMp, HandshakeSession) {
+    parley::async_mp_memory_hub hub{3};
+    auto server_task = [](parley::async_mp_channel ch)
+        -> parley::task<parley::result<int>> {
+        auto ep = co_await parley::co_mp_handshake<auth_log, Server>(
+            std::move(ch));
+        if (!ep) co_return ep.error_info();
+        co_return co_await run_server(std::move(ep).value());
+    }(hub.channel(1));
+    auto logger_task = [](parley::async_mp_channel ch)
+        -> parley::task<parley::result<std::vector<std::uint32_t>>> {
+        auto ep = co_await parley::co_mp_handshake<auth_log, Logger>(
+            std::move(ch));
+        if (!ep) co_return ep.error_info();
+        co_return co_await run_logger(std::move(ep).value());
+    }(hub.channel(2));
+    server_task.start();
+    logger_task.start();
+    auto client_result = parley::sync_wait(
+        [](parley::async_mp_channel ch)
+            -> parley::task<parley::result<int>> {
+            auto ep = co_await parley::co_mp_handshake<auth_log, Client>(
+                std::move(ch));
+            if (!ep) co_return ep.error_info();
+            co_return co_await run_client(std::move(ep).value());
+        }(hub.channel(0)));
+    ASSERT_TRUE(client_result) << parley::to_string(client_result.error());
+    EXPECT_EQ(client_result.value(), 3);
+    ASSERT_TRUE(server_task.done());
+    ASSERT_TRUE(logger_task.done());
+}
+
+TEST(AsyncMp, NegotiatedWidthEvolution) {
+    parley::async_mp_memory_hub hub{3};
+    auto server_task = [](parley::async_mp_channel ch)
+        -> parley::task<parley::result<int>> {
+        auto ep =
+            co_await parley::co_mp_negotiated_handshake<auth_log_v3,
+                                                        Server>(
+                std::move(ch));
+        if (!ep) co_return ep.error_info();
+        if (ep.value().generation() !=
+            parley::negotiated_generation::predecessor) {
+            co_return parley::error::protocol_mismatch;
+        }
+        co_return co_await std::move(ep).value().co_dispatch(
+            [](auto&& endpoint) -> parley::task<parley::result<int>> {
+                using ep_t = std::decay_t<decltype(endpoint)>;
+                if constexpr (std::is_same_v<
+                                  typename ep_t::global_protocol,
+                                  auth_log_v3>) {
+                    co_return co_await run_server_v3(
+                        std::move(endpoint));
+                } else {
+                    co_return co_await run_server(std::move(endpoint));
+                }
+            });
+    }(hub.channel(1));
+    auto logger_task = [](parley::async_mp_channel ch)
+        -> parley::task<parley::result<std::vector<std::uint32_t>>> {
+        auto ep = co_await parley::co_mp_handshake<auth_log, Logger>(
+            std::move(ch));
+        if (!ep) co_return ep.error_info();
+        co_return co_await run_logger(std::move(ep).value());
+    }(hub.channel(2));
+    server_task.start();
+    logger_task.start();
+    auto client_result = parley::sync_wait(
+        [](parley::async_mp_channel ch)
+            -> parley::task<parley::result<int>> {
+            auto ep = co_await parley::co_mp_handshake<auth_log, Client>(
+                std::move(ch));
+            if (!ep) co_return ep.error_info();
+            co_return co_await run_client(std::move(ep).value());
+        }(hub.channel(0)));
+    ASSERT_TRUE(client_result) << parley::to_string(client_result.error());
+    EXPECT_EQ(client_result.value(), 3);
+    ASSERT_TRUE(server_task.done());
+    ASSERT_TRUE(logger_task.done());
+    auto server_result = parley::sync_wait(
+        [](parley::task<parley::result<int>> t)
+            -> parley::task<parley::result<int>> {
+            co_return co_await std::move(t);
+        }(std::move(server_task)));
+    ASSERT_TRUE(server_result) << parley::to_string(server_result.error());
+    EXPECT_EQ(server_result.value(), 3);
+}
+
+TEST(AsyncMp, NegotiatedCurrentGeneration) {
+    parley::async_mp_memory_hub hub{3};
+    auto server_task = [](parley::async_mp_channel ch)
+        -> parley::task<parley::result<int>> {
+        auto ep =
+            co_await parley::co_mp_negotiated_handshake<auth_log_v3,
+                                                        Server>(
+                std::move(ch));
+        if (!ep) co_return ep.error_info();
+        if (ep.value().generation() !=
+            parley::negotiated_generation::current) {
+            co_return parley::error::protocol_mismatch;
+        }
+        co_return co_await std::move(ep).value().co_dispatch(
+            [](auto&& endpoint) -> parley::task<parley::result<int>> {
+                using ep_t = std::decay_t<decltype(endpoint)>;
+                if constexpr (std::is_same_v<
+                                  typename ep_t::global_protocol,
+                                  auth_log_v3>) {
+                    co_return co_await run_server_v3(
+                        std::move(endpoint));
+                } else {
+                    co_return co_await run_server(std::move(endpoint));
+                }
+            });
+    }(hub.channel(1));
+    auto logger_task = [](parley::async_mp_channel ch)
+        -> parley::task<parley::result<std::vector<std::uint32_t>>> {
+        auto ep =
+            co_await parley::co_mp_negotiated_handshake<auth_log_v3,
+                                                        Logger>(
+                std::move(ch));
+        if (!ep) co_return ep.error_info();
+        co_return co_await std::move(ep).value().co_dispatch(
+            [](auto&& endpoint)
+                -> parley::task<
+                    parley::result<std::vector<std::uint32_t>>> {
+                using ep_t = std::decay_t<decltype(endpoint)>;
+                if constexpr (std::is_same_v<
+                                  typename ep_t::global_protocol,
+                                  auth_log_v3>) {
+                    co_return co_await run_logger_v3(
+                        std::move(endpoint));
+                } else {
+                    co_return co_await run_logger(std::move(endpoint));
+                }
+            });
+    }(hub.channel(2));
+    server_task.start();
+    logger_task.start();
+    auto client_result = parley::sync_wait(
+        [](parley::async_mp_channel ch)
+            -> parley::task<parley::result<int>> {
+            auto ep =
+                co_await parley::co_mp_negotiated_handshake<auth_log_v3,
+                                                            Client>(
+                    std::move(ch));
+            if (!ep) co_return ep.error_info();
+            co_return co_await std::move(ep).value().co_dispatch(
+                [](auto&& endpoint) -> parley::task<parley::result<int>> {
+                    using ep_t = std::decay_t<decltype(endpoint)>;
+                    if constexpr (std::is_same_v<
+                                      typename ep_t::global_protocol,
+                                      auth_log_v3>) {
+                        co_return co_await run_client_v3(
+                            std::move(endpoint));
+                    } else {
+                        co_return co_await run_client(
+                            std::move(endpoint));
+                    }
+                });
+        }(hub.channel(0)));
+    ASSERT_TRUE(client_result) << parley::to_string(client_result.error());
+    EXPECT_EQ(client_result.value(), 1);
+    ASSERT_TRUE(server_task.done());
+    ASSERT_TRUE(logger_task.done());
+    auto server_result = parley::sync_wait(
+        [](parley::task<parley::result<int>> t)
+            -> parley::task<parley::result<int>> {
+            co_return co_await std::move(t);
+        }(std::move(server_task)));
+    ASSERT_TRUE(server_result) << parley::to_string(server_result.error());
+    EXPECT_EQ(server_result.value(), 1);
+    auto logger_result = parley::sync_wait(
+        [](parley::task<parley::result<std::vector<std::uint32_t>>> t)
+            -> parley::task<parley::result<std::vector<std::uint32_t>>> {
+            co_return co_await std::move(t);
+        }(std::move(logger_task)));
+    ASSERT_TRUE(logger_result) << parley::to_string(logger_result.error());
+    EXPECT_EQ(logger_result.value(),
+              (std::vector<std::uint32_t>{5, 2, 3}));
+}
+
+TEST(AsyncMp, HandshakeCancelled) {
+    parley::async_mp_memory_hub hub{3};
+    parley::cancellation_source source;
+    source.cancel();
+    auto result = parley::sync_wait(
+        [](parley::async_mp_channel ch, parley::cancellation_token tok)
+            -> parley::task<parley::result<int>> {
+            auto ep = co_await parley::co_mp_handshake<auth_log, Client>(
+                std::move(ch), tok);
+            if (!ep) co_return ep.error_info();
+            co_return 0;
+        }(hub.channel(0), source.token()));
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), parley::error::cancelled);
+}

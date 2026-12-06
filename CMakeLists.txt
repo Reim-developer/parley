@@ -28,6 +28,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.23)
             include/parley/async_handshake.hxx
             include/parley/async_loop.hxx
             include/parley/async_mp_endpoint.hxx
+            include/parley/async_mp_handshake.hxx
             include/parley/async_task.hxx
             include/parley/codec.hxx
             include/parley/endpoint.hxx
