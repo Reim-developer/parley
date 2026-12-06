@@ -96,8 +96,13 @@ inline error_info frame_too_large_info(std::size_t max_frame,
 
 inline result<void> check_frame_length(std::size_t length,
                                        std::size_t max_frame) {
-    if (length > max_frame) {
-        return frame_too_large_info(max_frame, length);
+    // The wire length field is 32 bits: a MaxFrame above
+    // 2^32-1 does not raise the encodable limit.
+    const std::size_t limit =
+        max_frame < std::size_t{0xffffffffu} ? max_frame
+                                             : std::size_t{0xffffffffu};
+    if (length > limit) {
+        return frame_too_large_info(limit, length);
     }
     return {};
 }
