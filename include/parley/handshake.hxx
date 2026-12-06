@@ -235,48 +235,109 @@ result<hello> check_peer_hello(
     return peer;
 }
 
+// Handshake implementations dispatch on protocol
+// validity so that an invalid protocol reaches the
+// handshake diagnostic without instantiating an
+// endpoint over the invalid type. The invalid
+// specializations name endpoint<end, ...> only as a
+// harmless fallback return type.
+template <class P, class Transport, std::size_t MaxFrame, bool Valid>
+struct handshake_impl;
+
+template <class P, class Transport, std::size_t MaxFrame>
+struct handshake_impl<P, Transport, MaxFrame, true> {
+    using endpoint_type = endpoint<P, Transport, MaxFrame>;
+
+    static result<endpoint_type> run(Transport transport) {
+        check_predecessor<P>();
+        Transport& t = transport;
+        auto in = exchange_hello(t, hello_for<P>());
+        if (!in) return in.error_info();
+        auto peer = check_peer_hello<P, predecessor_t<P>>(in.value());
+        if (!peer) return peer.error_info();
+        return endpoint_type(std::move(t));
+    }
+};
+
+template <class P, class Transport, std::size_t MaxFrame>
+struct handshake_impl<P, Transport, MaxFrame, false> {
+    static_assert(is_protocol_v<P>,
+                  "parley: handshake<P> requires a protocol type");
+    static_assert(vars_bound_v<P>,
+                  "parley: protocol has an unbound var; every var<L> "
+                  "must appear inside a rec<L, ...>");
+
+    using endpoint_type = endpoint<end, Transport, MaxFrame>;
+
+    static result<endpoint_type> run(Transport) {
+        return error_info{error::transport_error, 0, 0};
+    }
+};
+
+template <class P, class Q, class Transport, std::size_t MaxFrame,
+          bool Valid>
+struct handshake_as_impl;
+
+template <class P, class Q, class Transport, std::size_t MaxFrame>
+struct handshake_as_impl<P, Q, Transport, MaxFrame, true> {
+    using endpoint_type = endpoint<Q, Transport, MaxFrame>;
+
+    static result<endpoint_type> run(Transport transport) {
+        assert_subtype<P, Q>();
+        Transport& t = transport;
+        hello mine;
+        mine.version = protocol_version_v<Q>;
+        mine.fingerprint = protocol_fingerprint_v<Q>;
+        mine.compat = protocol_fingerprint_v<P>;
+        auto in = exchange_hello(t, mine);
+        if (!in) return in.error_info();
+        auto peer = check_peer_hello<Q, void>(in.value());
+        if (!peer) return peer.error_info();
+        return endpoint_type(std::move(t));
+    }
+};
+
+template <class P, class Q, class Transport, std::size_t MaxFrame>
+struct handshake_as_impl<P, Q, Transport, MaxFrame, false> {
+    static_assert(is_protocol_v<P> && is_protocol_v<Q>,
+                  "parley: handshake_as<P, Q> requires protocol types");
+    static_assert(vars_bound_v<Q>,
+                  "parley: protocol has an unbound var; every var<L> "
+                  "must appear inside a rec<L, ...>");
+
+    using endpoint_type = endpoint<end, Transport, MaxFrame>;
+
+    static result<endpoint_type> run(Transport) {
+        return error_info{error::transport_error, 0, 0};
+    }
+};
+
 }  // namespace detail
 
 template <class P, std::size_t MaxFrame = default_max_frame,
           class Transport>
-result<endpoint<P, std::decay_t<Transport>, MaxFrame>> handshake(
-    Transport&& transport) {
-    static_assert(detail::is_protocol_v<P>,
-                  "parley: handshake<P> requires a protocol type");
-    static_assert(detail::vars_bound_v<P>,
-                  "parley: protocol has an unbound var; every var<L> "
-                  "must appear inside a rec<L, ...>");
-    detail::check_predecessor<P>();
-    using transport_type = std::decay_t<Transport>;
-    transport_type t = std::forward<Transport>(transport);
-    auto in = detail::exchange_hello(t, detail::hello_for<P>());
-    if (!in) return in.error_info();
-    auto peer = detail::check_peer_hello<P, predecessor_t<P>>(in.value());
-    if (!peer) return peer.error_info();
-    return endpoint<P, transport_type, MaxFrame>(std::move(t));
+auto handshake(Transport&& transport) -> result<typename detail::
+    handshake_impl<P, std::decay_t<Transport>, MaxFrame,
+                   detail::is_protocol_v<P> &&
+                       detail::vars_bound_v<P>>::endpoint_type> {
+    using impl = detail::handshake_impl<
+        P, std::decay_t<Transport>, MaxFrame,
+        detail::is_protocol_v<P> && detail::vars_bound_v<P>>;
+    return impl::run(std::forward<Transport>(transport));
 }
 
 template <class P, class Q, std::size_t MaxFrame = default_max_frame,
           class Transport>
-result<endpoint<Q, std::decay_t<Transport>, MaxFrame>> handshake_as(
-    Transport&& transport) {
-    static_assert(detail::is_protocol_v<P> && detail::is_protocol_v<Q>,
-                  "parley: handshake_as<P, Q> requires protocol types");
-    static_assert(detail::vars_bound_v<Q>,
-                  "parley: protocol has an unbound var; every var<L> "
-                  "must appear inside a rec<L, ...>");
-    assert_subtype<P, Q>();
-    using transport_type = std::decay_t<Transport>;
-    transport_type t = std::forward<Transport>(transport);
-    detail::hello mine;
-    mine.version = protocol_version_v<Q>;
-    mine.fingerprint = protocol_fingerprint_v<Q>;
-    mine.compat = protocol_fingerprint_v<P>;
-    auto in = detail::exchange_hello(t, mine);
-    if (!in) return in.error_info();
-    auto peer = detail::check_peer_hello<Q, void>(in.value());
-    if (!peer) return peer.error_info();
-    return endpoint<Q, transport_type, MaxFrame>(std::move(t));
+auto handshake_as(Transport&& transport) -> result<typename detail::
+    handshake_as_impl<P, Q, std::decay_t<Transport>, MaxFrame,
+                      detail::is_protocol_v<P> &&
+                          detail::is_protocol_v<Q> &&
+                          detail::vars_bound_v<Q>>::endpoint_type> {
+    using impl = detail::handshake_as_impl<
+        P, Q, std::decay_t<Transport>, MaxFrame,
+        detail::is_protocol_v<P> && detail::is_protocol_v<Q> &&
+            detail::vars_bound_v<Q>>;
+    return impl::run(std::forward<Transport>(transport));
 }
 
 }  // namespace parley
