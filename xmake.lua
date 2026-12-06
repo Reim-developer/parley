@@ -21,6 +21,12 @@ option("examples")
     set_description("Build the example programs")
 option_end()
 
+option("bench")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build the benchmark programs")
+option_end()
+
 target("parley")
     set_kind("headeronly")
     add_includedirs("include", {public = true})
@@ -55,6 +61,33 @@ if has_config("examples") then
     target("ping_pong")
         set_kind("binary")
         add_files("examples/ping_pong.cxx")
+        add_deps("parley")
+    target_end()
+    if not is_plat("windows") then
+        for _, prog in ipairs({"kv_server", "kv_client", "kv_selftest"}) do
+            target(prog)
+                set_kind("binary")
+                add_files("examples/kv_service/src/" .. prog .. ".cxx")
+                add_includedirs("examples/kv_service/include")
+                add_deps("parley")
+            target_end()
+        end
+    end
+end
+
+if has_config("bench") then
+    target("parley_bench")
+        set_kind("binary")
+        add_files("bench/main.cxx", "bench/bench_pingpong.cxx",
+                  "bench/bench_mp.cxx", "bench/bench_handshake.cxx",
+                  "bench/bench_alloc.cxx")
+        add_defines('PARLEY_BENCH_COMMIT="0.8.0"',
+                    'PARLEY_BENCH_FLAGS="xmake"')
+        add_deps("parley")
+    target_end()
+    target("parley_bench_calib")
+        set_kind("binary")
+        add_files("bench/calibration.cxx")
         add_deps("parley")
     target_end()
 end

@@ -78,3 +78,64 @@ cc_binary(
     copts = _STD17,
     deps = [":parley"],
 )
+
+# Key-value service example (POSIX sockets).
+cc_library(
+    name = "kv_service_headers",
+    hdrs = glob(["examples/kv_service/include/**/*.hxx"]),
+    includes = ["examples/kv_service/include"],
+    deps = [":parley"],
+)
+
+cc_binary(
+    name = "kv_server",
+    srcs = ["examples/kv_service/src/kv_server.cxx"],
+    copts = _STD17,
+    deps = [":kv_service_headers"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//os:macos"],
+)
+
+cc_binary(
+    name = "kv_client",
+    srcs = ["examples/kv_service/src/kv_client.cxx"],
+    copts = _STD17,
+    deps = [":kv_service_headers"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//os:macos"],
+)
+
+cc_test(
+    name = "kv_selftest",
+    srcs = ["examples/kv_service/src/kv_selftest.cxx"],
+    copts = _STD17,
+    deps = [":kv_service_headers"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//os:macos"],
+)
+
+# Performance characterization (not a test gate; the
+# smoke test asserts completion and checksum agreement).
+cc_binary(
+    name = "parley_bench",
+    srcs = [
+        "bench/main.cxx",
+        "bench/bench_pingpong.cxx",
+        "bench/bench_mp.cxx",
+        "bench/bench_handshake.cxx",
+        "bench/bench_alloc.cxx",
+        "bench/bench_common.hxx",
+    ],
+    copts = _STD17,
+    defines = [
+        'PARLEY_BENCH_COMMIT="0.8.0"',
+        'PARLEY_BENCH_FLAGS="bazel"',
+    ],
+    deps = [":parley"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//os:macos"],
+)
+
+cc_binary(
+    name = "parley_bench_calib",
+    srcs = ["bench/calibration.cxx"],
+    copts = _STD17,
+    deps = [":parley"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//os:macos"],
+)

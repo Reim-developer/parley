@@ -75,4 +75,35 @@ if get_option('examples')
   if get_option('tests')
     test('example_ping_pong', ping_pong)
   endif
+  if host_machine.system() != 'windows'
+    kv_inc = include_directories('examples/kv_service/include')
+    foreach prog : ['kv_server', 'kv_client', 'kv_selftest']
+      kv_exe = executable(prog,
+        'examples/kv_service/src/' + prog + '.cxx',
+        include_directories: kv_inc,
+        dependencies: [parley_dep, threads_dep])
+      if prog == 'kv_selftest' and get_option('tests')
+        test('example_kv_selftest', kv_exe, timeout: 120)
+      endif
+    endforeach
+  endif
+endif
+
+if get_option('bench')
+  parley_bench = executable('parley_bench',
+    files(
+      'bench/main.cxx',
+      'bench/bench_pingpong.cxx',
+      'bench/bench_mp.cxx',
+      'bench/bench_handshake.cxx',
+      'bench/bench_alloc.cxx'),
+    dependencies: [parley_dep, threads_dep],
+    cpp_args: [
+      '-DPARLEY_BENCH_COMMIT="' + meson.project_version() + '"',
+      '-DPARLEY_BENCH_FLAGS="meson"'])
+  executable('parley_bench_calib', 'bench/calibration.cxx',
+    dependencies: [parley_dep, threads_dep])
+  if get_option('tests')
+    test('bench_smoke', parley_bench, args: 'smoke', timeout: 120)
+  endif
 endif

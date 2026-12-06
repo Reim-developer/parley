@@ -9,6 +9,7 @@ endif()
 
 option(PARLEY_BUILD_TESTS "Build parley tests" ${PARLEY_TOP_LEVEL})
 option(PARLEY_BUILD_EXAMPLES "Build parley examples" ${PARLEY_TOP_LEVEL})
+option(PARLEY_BUILD_BENCH "Build parley benchmarks" ${PARLEY_TOP_LEVEL})
 option(PARLEY_INSTALL "Install parley" ${PARLEY_TOP_LEVEL})
 option(PARLEY_FUZZING "Build the libFuzzer target" OFF)
 option(PARLEY_COMPILE_BUDGET
