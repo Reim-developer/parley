@@ -6,7 +6,7 @@
 -- which remain CMake-only.
 
 set_project("parley")
-set_version("0.8.0")
+set_version("0.9.0")
 set_languages("c++17")
 
 option("tests")

@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.9.0
+
+Fingerprinted protocols require explicit branch-label
+ids, and the benchmark suite moves to Google
+Benchmark. The wire format, framing, codec encodings,
+fingerprint encoding, and both hello formats are
+unchanged: fingerprint values are identical to 0.8.0
+for protocols that already assigned label ids, and a
+0.9.0 peer interoperates with a 0.8.0 peer when both
+sides assign the same ids. Protocols that relied on
+the implicit label id no longer compile on
+fingerprint paths (see Changed).
+
+### Changed
+
+- Explicit `label_id` requirement (breaking,
+  compile-time): a branch label in a protocol whose
+  fingerprint is computed — binary and multiparty
+  handshakes, negotiated-generation dispatch, and
+  direct `protocol_fingerprint_v`,
+  `global_fingerprint_v`, or `local_fingerprint_v`
+  instantiation — must have an explicit
+  `parley::label_id<L>` specialization. A missing
+  specialization is a compile-time error naming the
+  label and the assignment form; two distinct labels
+  in one protocol assigned the same id are likewise
+  rejected. In 0.8.0 an unassigned label contributed
+  id 0, so two protocols differing only in
+  branch-label identity could share a fingerprint and
+  handshake as each other (regression 021). Migration:
+  add one specialization per branch label with an id
+  distinct from the protocol's other labels, for
+  example
+  `template <> struct parley::label_id<MyLabel> : std::integral_constant<std::uint64_t, 1> {};`
+  Id 0 is permitted when assigned explicitly and
+  uniquely; the same label type may recur across
+  branches. Protocols that are never fingerprinted
+  (for example `make_pair` in-memory sessions) are
+  unaffected and need no ids.
+- Benchmark methodology: the hand-rolled timing
+  harness under `bench/` is replaced by Google
+  Benchmark v1.9.4 (CMake FetchContent; Meson wrap,
+  XMake package, and Bazel `google_benchmark` module
+  at the same version). Payload verification,
+  parley/baseline checksum agreement, and allocation
+  counting remain as a verification layer inside the
+  benchmark binary; ctest runs a short smoke
+  invocation. `tools/run_bench.py` records results
+  as JSON with environment metadata, and
+  `tools/compare_bench.py` diffs two result files
+  with a regression threshold. `docs/performance.md`
+  is restructured as claim substantiation with
+  numbers re-measured under the new methodology.
+  This is not an API change.
+
+### Fixed
+
+- `PARLEY_VERSION_MINOR` read 7 in the 0.8.0 headers
+  while `PARLEY_VERSION` read `"0.8.0"`; the version
+  macros now agree with the version string.
+
 ## 0.8.0
 
 Validation round: an end-to-end example application,
