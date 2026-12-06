@@ -1,28 +1,25 @@
 # Stability
 
-parley is pre-1.0. This document states the stability
-contract that 1.0.0 will freeze. Until 1.0.0 is declared,
-the contract for 0.x is:
+parley 1.0.0 freezes the stability surface stated in
+this document. The contract from 1.0.0 is:
 
-- The public API may change between minor versions,
-  including breaking changes. While the user base is small,
-  correctness and diagnostic quality beat backward
-  compatibility: wrong behavior is fixed boldly and
-  documented as a bug fix, never preserved for
-  compatibility.
-- Within a minor version (patch releases), the API is
-  stable and fixes are behavior-preserving except for
-  genuine bug fixes.
-- 1.0.0 will be declared when the API is frozen and the
-  library has survived real use without serious bugs.
-  From 1.0.0, 1.x releases are additive only; breaking
-  changes require 2.0.0.
+- 1.x releases are additive only. The public API, the
+  wire format, the fingerprint encoding, the hello
+  formats, and the diagnostic contract stated below are
+  preserved across 1.x releases; breaking changes
+  require 2.0.0.
+- Patch releases fix bugs. A bug fix may change
+  behavior that the specification in `docs/api.md`
+  defines as incorrect; such a fix is documented as a
+  bug fix in the changelog.
+- New API surface may be added in minor releases.
+  Additions do not alter the meaning of existing
+  protocols, fingerprints, or wire traffic.
 
 ## The 1.0.0 stability surface
 
-The following are the stability surface. From 1.0.0,
-1.x releases preserve them; breaking changes require
-2.0.0.
+The following are the stability surface. 1.x releases
+preserve them; breaking changes require 2.0.0.
 
 ### API surface
 

@@ -392,7 +392,7 @@ on simulnetx.
 ## Documentation
 
 - `docs/api.md` — API reference.
-- `docs/stability.md` — stability policy for 0.x.
+- `docs/stability.md` — the 1.x stability contract.
 - `docs/performance.md` — measured performance
   characterization.
 
