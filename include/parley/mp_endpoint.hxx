@@ -327,7 +327,7 @@ public:
     static constexpr std::size_t role_index =
         detail::role_index_v<Role, roles_list>;
 
-    mp_endpoint() = default;
+    mp_endpoint() { state_.core.alive = false; }
     explicit mp_endpoint(Transport channel)
         : state_(std::move(channel)) {}
 

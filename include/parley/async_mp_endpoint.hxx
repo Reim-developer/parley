@@ -170,7 +170,7 @@ public:
         detail::role_index_v<Role, roles_list>;
     static constexpr std::size_t max_frame = MaxFrame;
 
-    async_mp_endpoint() = default;
+    async_mp_endpoint() : alive_(false) {}
 
     explicit async_mp_endpoint(T channel)
         : channel_(channel_type{std::move(channel)}) {}
