@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.0.0
+
+1.0.0 freezes the API and wire surface that 0.9.0
+shipped; it contains no code changes beyond the
+version bump. From 1.0.0, 1.x releases are additive
+only and breaking changes require 2.0.0. The frozen
+surface is stated in `docs/stability.md`: every public
+name in `docs/api.md`, the wire format and framing, the
+codec encodings, the fingerprint encoding and values,
+both hello formats, and the curated diagnostic texts
+for the pinned compile-fail cases.
+
+The freeze follows the 0.8.0 validation round (a
+dogfood service built from the public API and docs
+only, a real-socket hostile-peer suite, committed fuzz
+corpora) and the 0.9.0 closure of the last open design
+question (explicit branch-label ids in fingerprinted
+protocols). Performance claims and their measurement
+methodology are stated in `docs/performance.md`.
+
 ## 0.9.0
 
 Fingerprinted protocols require explicit branch-label
