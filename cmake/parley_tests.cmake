@@ -37,11 +37,12 @@ add_executable(parley_tests
     tests/test_property.cxx
     tests/test_subtyping.cxx
     tests/test_handshake.cxx
+    tests/test_hostile.cxx
 )
 # Async tests require C++20 coroutines.
 if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
     target_sources(parley_tests PRIVATE tests/test_async.cxx
-        tests/test_async_handshake.cxx
+        tests/test_async_handshake.cxx tests/test_async_hostile.cxx
         tests/test_async_mp.cxx tests/test_async_flow.cxx
         tests/test_async_mp_flow.cxx)
     if(MSVC)
@@ -64,7 +65,7 @@ if(MSVC)
     # codegen for it, as for the multiparty flow TU.
     set_source_files_properties(
         tests/test_subtyping.cxx tests/test_handshake.cxx
-        tests/test_async_handshake.cxx
+        tests/test_async_handshake.cxx tests/test_hostile.cxx
         PROPERTIES COMPILE_OPTIONS "/cgthreads1")
 endif()
 include(GoogleTest)
