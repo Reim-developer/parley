@@ -22,12 +22,14 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
+#endif
 
 namespace bench {
 
@@ -404,6 +406,8 @@ bool read_frame(Stream& s, std::vector<std::uint8_t>& out) {
     return true;
 }
 
+#ifndef _WIN32
+
 // ------------------------------------------------------------------
 // POSIX TCP: parley transport + baseline socket stream
 // ------------------------------------------------------------------
@@ -534,6 +538,8 @@ inline int connect_socket(std::uint16_t port) {
     set_tcp_nodelay(fd);
     return fd;
 }
+
+#endif  // _WIN32
 
 // ------------------------------------------------------------------
 // Shared protocols and messages

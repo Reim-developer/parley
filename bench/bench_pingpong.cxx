@@ -232,6 +232,8 @@ RunOutcome run_baseline_threaded(std::size_t size, std::size_t iters) {
     return {t1 - t0, sink + server_sink, ok && server_ok};
 }
 
+#ifndef _WIN32
+
 // --- TCP -----------------------------------------------------------------
 
 RunOutcome run_parley_tcp(std::size_t size, std::size_t iters) {
@@ -381,7 +383,12 @@ void bench_memory() {
     }
 }
 
+#endif  // _WIN32
+
 void bench_tcp() {
+#ifdef _WIN32
+    std::printf("\n== Binary ping-pong, loopback TCP: skipped (POSIX only) ==\n");
+#else
     std::printf("\n== Binary ping-pong, loopback TCP (TCP_NODELAY) ==\n");
     for (std::size_t size : kSizes) {
         const std::string np = bench_name("tcp", "parley", size);
@@ -392,6 +399,7 @@ void bench_tcp() {
             [size](std::size_t it) { return run_baseline_tcp(size, it); });
         print_pair(rp, rb, size);
     }
+#endif  // _WIN32
 }
 
 }  // namespace bench

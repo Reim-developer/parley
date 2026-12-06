@@ -21,7 +21,7 @@ cmake --build build --target parley_bench
 | Statistic | Median of 7 runs (9 for handshakes), after untimed warmup on the same session |
 | Verification | Every payload is sequence-checked and checksummed; parley and baseline checksums must agree |
 | Baseline | Hand-rolled length-prefixed framing (identical 4-byte little-endian prefix, one write) over the same transports, with the same payload copies; the in-memory baseline pipe matches `memory_transport`'s mutex/condition-variable byte-queue structure without parley types |
-| TCP | Loopback, `TCP_NODELAY` on both sides, one client thread and one server thread |
+| TCP | Loopback, `TCP_NODELAY` on both sides, one client thread and one server thread. The TCP section is POSIX-only; on Windows the benchmark reports it as skipped and runs the remaining sections |
 
 One ping-pong operation is a round trip (two
 messages). Iterations per run: in-memory lockstep
