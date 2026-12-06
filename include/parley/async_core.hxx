@@ -412,10 +412,13 @@ struct op_awaitable {
     }
 
     bool await_ready() const noexcept {
-        return st->finished.load(std::memory_order_acquire);
+        // A moved-from awaitable has no operation state;
+        // it resumes immediately with invalid_state.
+        return !st || st->finished.load(std::memory_order_acquire);
     }
 
     bool await_suspend(std::coroutine_handle<> h) {
+        if (!st) return false;
         st->handle = h;
         if (token.cancelled()) {
             st->finish(error::cancelled);
@@ -452,6 +455,10 @@ struct send_awaitable : op_awaitable<Channel> {
 
     auto await_resume() {
         using result_type = decltype(build(std::move(this->st->channel)));
+        if (!this->st) {
+            return result_type(
+                error_info{error::invalid_state, 0, 0});
+        }
         if (this->st->err.code != error::ok) {
             return result_type(this->st->err);
         }
@@ -478,6 +485,10 @@ struct recv_awaitable : op_awaitable<Channel> {
     auto await_resume() {
         using result_type = decltype(build(std::move(this->st->channel),
                                            std::move(this->st->payload)));
+        if (!this->st) {
+            return result_type(
+                error_info{error::invalid_state, 0, 0});
+        }
         if (this->st->err.code != error::ok) {
             return result_type(this->st->err);
         }
