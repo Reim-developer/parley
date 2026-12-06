@@ -415,7 +415,7 @@ private:
                     return parley::result<outcome>{
                         outcome{parley::again(std::move(*main_ep))}};
                 };
-                auto on_quit = [this, &ops](auto&& e)
+                auto on_quit = [&ops](auto&& e)
                     -> parley::result<outcome> {
                     auto sent = parley::flow(std::move(e))
                                     .send(ByeMsg{
