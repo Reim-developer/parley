@@ -102,7 +102,8 @@ if(PARLEY_BUILD_SIM_TESTS)
             GIT_TAG v1.1.1)
         FetchContent_MakeAvailable(simulnetx)
     endif()
-    add_executable(parley_sim_tests tests/test_async_sim.cxx)
+    add_executable(parley_sim_tests tests/test_async_sim.cxx
+        tests/test_async_sim_mp.cxx)
     target_link_libraries(parley_sim_tests PRIVATE parley
         simulnetx::simulnetx GTest::gtest_main Threads::Threads)
     parley_apply_warnings(parley_sim_tests BIGOBJ)
@@ -111,7 +112,7 @@ if(PARLEY_BUILD_SIM_TESTS)
         # the multiparty flow test TU; serialize
         # codegen for the sim test TU only.
         set_source_files_properties(
-            tests/test_async_sim.cxx
+            tests/test_async_sim.cxx tests/test_async_sim_mp.cxx
             PROPERTIES COMPILE_OPTIONS "/cgthreads1")
     endif()
     gtest_discover_tests(parley_sim_tests)
