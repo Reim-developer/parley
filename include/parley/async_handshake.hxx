@@ -6,10 +6,14 @@
 // handshake<P>: it exchanges the 22-byte hello over an
 // async transport and returns an async_endpoint<P> on
 // success. co_handshake_as<P, Q> is the async form of
-// handshake_as. The hello format, acceptance rule, and
-// error mapping match the synchronous handshake, with
-// two differences: would_block never surfaces (the async
-// transport contract has no would_block completion), and
+// handshake_as. co_negotiated_handshake<P> is the async
+// form of negotiated_handshake, returning an
+// async_negotiated_endpoint whose co_dispatch hands the
+// visitor the negotiated generation's endpoint. The
+// hello format, acceptance rule, and error mapping
+// match the synchronous handshake, with two differences:
+// would_block never surfaces (the async transport
+// contract has no would_block completion), and
 // cancellation through the token finishes the handshake
 // with error::cancelled and aborts the channel.
 //
@@ -24,6 +28,7 @@
 #include <memory>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 #include <parley/async_core.hxx>
 #include <parley/async_endpoint.hxx>
@@ -369,6 +374,145 @@ struct co_handshake_as_impl<P, Q, T, MaxFrame, false> {
 
 }  // namespace detail
 
+// The endpoint produced by a negotiated async
+// handshake: an async_endpoint of the negotiated
+// generation. co_dispatch hands the endpoint to a
+// visitor returning task<result<U>> or result<U>; the
+// visitor must produce the same U for both generations.
+template <class P, class T, std::size_t MaxFrame = default_max_frame>
+class async_negotiated_endpoint {
+    using pred = predecessor_t<P>;
+
+    static_assert(!std::is_void_v<pred>,
+                  "parley: async_negotiated_endpoint requires a "
+                  "predecessor declaration; use co_handshake "
+                  "for single-generation sessions");
+
+public:
+    using protocol = P;
+    using predecessor_protocol = pred;
+    using transport_type = T;
+    static constexpr std::size_t max_frame = MaxFrame;
+
+    using current_endpoint = async_endpoint<P, T, MaxFrame>;
+    using predecessor_endpoint = async_endpoint<pred, T, MaxFrame>;
+
+    explicit async_negotiated_endpoint(current_endpoint ep)
+        : state_(std::move(ep)) {}
+    explicit async_negotiated_endpoint(predecessor_endpoint ep)
+        : state_(std::move(ep)) {}
+
+    async_negotiated_endpoint(async_negotiated_endpoint&&) = default;
+    async_negotiated_endpoint& operator=(async_negotiated_endpoint&&) =
+        default;
+    async_negotiated_endpoint(const async_negotiated_endpoint&) = delete;
+    async_negotiated_endpoint& operator=(const async_negotiated_endpoint&) =
+        delete;
+    ~async_negotiated_endpoint() = default;
+
+    negotiated_generation generation() const noexcept {
+        return std::holds_alternative<current_endpoint>(state_)
+                   ? negotiated_generation::current
+                   : negotiated_generation::predecessor;
+    }
+
+    bool alive() const noexcept {
+        return std::visit(
+            [](const auto& ep) { return ep.alive(); }, state_);
+    }
+
+    template <class Visitor>
+    auto co_dispatch(Visitor&& visitor) && -> task<
+        detail::awaited_t<detail::call_result_t<Visitor&,
+                                                current_endpoint&&>>> {
+        using current_awaited = detail::awaited_t<
+            detail::call_result_t<Visitor&, current_endpoint&&>>;
+        using pred_awaited = detail::awaited_t<
+            detail::call_result_t<Visitor&, predecessor_endpoint&&>>;
+        static_assert(std::is_same_v<current_awaited, pred_awaited>,
+                      "parley: negotiated dispatch visitor must "
+                      "return the same type for both generations");
+        if (std::holds_alternative<current_endpoint>(state_)) {
+            auto u = visitor(
+                std::move(std::get<current_endpoint>(state_)));
+            co_return co_await detail::await_or_value(
+                std::move(u), detail::is_task<std::decay_t<decltype(u)>>{});
+        }
+        auto u = visitor(
+            std::move(std::get<predecessor_endpoint>(state_)));
+        co_return co_await detail::await_or_value(
+            std::move(u), detail::is_task<std::decay_t<decltype(u)>>{});
+    }
+
+private:
+    std::variant<current_endpoint, predecessor_endpoint> state_;
+};
+
+namespace detail {
+
+template <class P, class T, std::size_t MaxFrame>
+struct negotiated_builder {
+    result<async_negotiated_endpoint<P, T, MaxFrame>> operator()(
+        binary_channel<T>&& channel,
+        const std::array<std::uint8_t, hello_size>& in) const {
+        using endpoint_type = async_negotiated_endpoint<P, T, MaxFrame>;
+        using pred = predecessor_t<P>;
+        const hello peer = decode_hello(in.data());
+        if (!hello_magic_ok(in.data())) return mismatch_info<P>(peer);
+        if (peer_speaks<P>(peer)) {
+            using current_ep = typename endpoint_type::current_endpoint;
+            return endpoint_type(
+                current_ep::adopt(std::move(channel)));
+        }
+        if (peer_speaks<pred>(peer)) {
+            using pred_ep = typename endpoint_type::predecessor_endpoint;
+            return endpoint_type(pred_ep::adopt(std::move(channel)));
+        }
+        return mismatch_info<P>(peer);
+    }
+};
+
+template <class P, class T, std::size_t MaxFrame, bool Valid>
+struct co_negotiated_impl;
+
+template <class P, class T, std::size_t MaxFrame>
+struct co_negotiated_impl<P, T, MaxFrame, true> {
+    using endpoint_type = async_negotiated_endpoint<P, T, MaxFrame>;
+
+    static task<result<endpoint_type>> run(T transport,
+                                           cancellation_token token) {
+        static_assert(!std::is_void_v<predecessor_t<P>>,
+                      "parley: co_negotiated_handshake requires "
+                      "a predecessor declaration; use "
+                      "co_handshake for single-generation "
+                      "sessions");
+        using channel_type = binary_channel<T>;
+        auto st = std::make_shared<hello_op_state<channel_type>>(
+            channel_type{std::move(transport)}, hello_for<P>());
+        co_return co_await hello_awaitable<
+            channel_type, negotiated_builder<P, T, MaxFrame>>{
+            std::move(st), std::move(token), {}};
+    }
+};
+
+template <class P, class T, std::size_t MaxFrame>
+struct co_negotiated_impl<P, T, MaxFrame, false> {
+    static_assert(is_protocol_v<P>,
+                  "parley: co_negotiated_handshake<P> requires a "
+                  "protocol type");
+    static_assert(vars_bound_v<P>,
+                  "parley: protocol has an unbound var; every var<L> "
+                  "must appear inside a rec<L, ...>");
+
+    using endpoint_type = async_endpoint<end, T, MaxFrame>;
+
+    static task<result<endpoint_type>> run(T, cancellation_token) {
+        co_return error_info{error::transport_error, 0, 0};
+    }
+};
+
+}  // namespace detail
+
 template <class P, std::size_t MaxFrame = default_max_frame, class T>
 auto co_handshake(T&& transport, cancellation_token token = {})
     -> task<result<typename detail::co_handshake_impl<
@@ -391,6 +535,19 @@ auto co_handshake_as(T&& transport, cancellation_token token = {})
         P, Q, std::decay_t<T>, MaxFrame,
         detail::is_protocol_v<P> && detail::is_protocol_v<Q> &&
             detail::vars_bound_v<Q>>;
+    return impl::run(std::forward<T>(transport), std::move(token));
+}
+
+template <class P, std::size_t MaxFrame = default_max_frame, class T>
+auto co_negotiated_handshake(T&& transport,
+                             cancellation_token token = {})
+    -> task<result<typename detail::co_negotiated_impl<
+        P, std::decay_t<T>, MaxFrame,
+        detail::is_protocol_v<P> &&
+            detail::vars_bound_v<P>>::endpoint_type>> {
+    using impl = detail::co_negotiated_impl<
+        P, std::decay_t<T>, MaxFrame,
+        detail::is_protocol_v<P> && detail::vars_bound_v<P>>;
     return impl::run(std::forward<T>(transport), std::move(token));
 }
 

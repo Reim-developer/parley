@@ -219,6 +219,10 @@ template <>
 struct parley::predecessor<C2> {
     using type = C1;
 };
+template <>
+struct parley::predecessor<parley::dual_t<C2>> {
+    using type = parley::dual_t<C1>;
+};
 
 TEST(AsyncHandshake, ExactMatchRunsSession) {
     auto [server_t, client_t] = parley::make_async_memory_pair();
@@ -322,4 +326,102 @@ TEST(AsyncHandshake, PreCancelledTokenFailsImmediately) {
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error(), parley::error::cancelled);
     (void)server_t;
+}
+
+namespace {
+
+using server2_ep =
+    parley::async_endpoint<parley::dual_t<C2>, transport_type>;
+
+parley::task<parley::result<void>> run_server2(server2_ep ep) {
+    auto r1 = co_await std::move(ep).co_recv();
+    if (!r1) co_return r1.error_info();
+    auto r2 = co_await std::move(std::move(r1).value().next)
+                  .co_select(Legacy{});
+    if (!r2) co_return r2.error_info();
+    co_return parley::result<void>{};
+}
+
+parley::task<parley::result<int>> negotiated_server_task(
+    transport_type t) {
+    auto ep = co_await parley::co_negotiated_handshake<parley::dual_t<C2>>(
+        std::move(t));
+    if (!ep) co_return ep.error_info();
+    const int gen =
+        ep.value().generation() ==
+                parley::negotiated_generation::current
+            ? 2
+            : 1;
+    auto served = co_await std::move(ep).value().co_dispatch(
+        [](auto&& endpoint) -> parley::task<parley::result<void>> {
+            using ep_t = std::decay_t<decltype(endpoint)>;
+            if constexpr (std::is_same_v<typename ep_t::protocol,
+                                         parley::dual_t<C2>>) {
+                co_return co_await run_server2(std::move(endpoint));
+            } else {
+                co_return co_await run_server(std::move(endpoint));
+            }
+        });
+    if (!served) co_return served.error_info();
+    co_return gen;
+}
+
+parley::task<parley::result<std::uint32_t>> legacy_client_task(
+    transport_type t) {
+    auto ep = co_await parley::co_handshake<C2>(std::move(t));
+    if (!ep) co_return ep.error_info();
+    auto sent = co_await parley::co_flow(std::move(ep).value())
+                    .send(AuthMsg{"reim"});
+    if (!sent) co_return sent.error_info();
+    auto m = co_await std::move(sent).value().co_match(
+        parley::handler<Welcome>([](auto&&) -> parley::task<
+                                     parley::result<std::uint32_t>> {
+            co_return parley::error::protocol_violation;
+        }),
+        parley::handler<Denied>([](auto&&) -> parley::task<
+                                    parley::result<std::uint32_t>> {
+            co_return parley::error::protocol_violation;
+        }),
+        parley::handler<Legacy>([](auto&&) -> parley::task<
+                                    parley::result<std::uint32_t>> {
+            co_return 42u;
+        }));
+    if (!m) co_return m.error_info();
+    co_return std::move(m).value();
+}
+
+}  // namespace
+
+TEST(AsyncHandshake, NegotiatedServesPredecessor) {
+    auto pair = parley::make_async_memory_pair();
+    auto server_task = negotiated_server_task(std::move(pair.first));
+    server_task.start();
+    auto client_result =
+        parley::sync_wait(hs_client_task(std::move(pair.second)));
+    ASSERT_TRUE(client_result)
+        << parley::to_string(client_result.error());
+    EXPECT_EQ(client_result.value(), 8u);
+    ASSERT_TRUE(server_task.done());
+    auto server_result =
+        parley::sync_wait(await_task(std::move(server_task)));
+    ASSERT_TRUE(server_result)
+        << parley::to_string(server_result.error());
+    EXPECT_EQ(server_result.value(), 1);
+}
+
+TEST(AsyncHandshake, NegotiatedServesCurrent) {
+    auto pair = parley::make_async_memory_pair();
+    auto server_task = negotiated_server_task(std::move(pair.first));
+    server_task.start();
+    auto client_result =
+        parley::sync_wait(legacy_client_task(std::move(pair.second)));
+    ASSERT_TRUE(client_result)
+        << parley::to_string(client_result.error());
+    EXPECT_EQ(client_result.value(), 42u);
+    ASSERT_TRUE(server_task.done());
+    auto server_result =
+        parley::sync_wait(await_task(std::move(server_task)));
+    ASSERT_TRUE(server_result)
+        << parley::to_string(server_result.error());
+    EXPECT_EQ(server_result.value(), 2);
 }

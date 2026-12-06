@@ -116,6 +116,10 @@ struct parley::predecessor<C3> {
     using type = C2;
 };
 template <>
+struct parley::predecessor<parley::dual_t<C2>> {
+    using type = parley::dual_t<C1>;
+};
+template <>
 struct parley::protocol_version<C2>
     : std::integral_constant<std::uint16_t, 2> {};
 template <>
@@ -151,6 +155,15 @@ bool run_server_v1(
         if (!m || !m.value()) return false;
     }
     return true;
+}
+
+// Server speaking dual<C2>: selects Legacy.
+bool run_server_v2(
+    parley::endpoint<parley::dual_t<C2>, parley::memory_transport> ep) {
+    auto r1 = std::move(ep).recv();
+    if (!r1) return false;
+    auto r2 = std::move(std::move(r1).value().next).select(Legacy{});
+    return r2.has_value();
 }
 
 // Client session usable under C1, C2, and C3 shapes: the
@@ -520,4 +533,99 @@ TEST(Handshake, OversizedHelloPrefixDoesNotDesync) {
     EXPECT_TRUE(run_client_session(std::move(ep).value()));
     server.join();
     EXPECT_TRUE(server_ok);
+}
+
+TEST(Handshake, NegotiatedServesPredecessorInFull) {
+    // A v2 server (select widened with Legacy) negotiates
+    // with a v1 client: dispatch serves dual<C1> exactly.
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
+    bool server_ok = false;
+    parley::negotiated_generation server_gen =
+        parley::negotiated_generation::current;
+    std::thread server([&] {
+        auto ep = parley::negotiated_handshake<parley::dual_t<C2>>(
+            std::move(server_t));
+        if (!ep) return;
+        server_gen = ep.value().generation();
+        server_ok = std::move(ep).value().dispatch([](auto&& endpoint) {
+            using ep_t = std::decay_t<decltype(endpoint)>;
+            if constexpr (std::is_same_v<typename ep_t::protocol,
+                                         parley::dual_t<C2>>) {
+                return run_server_v2(std::move(endpoint));
+            } else {
+                return run_server_v1(std::move(endpoint));
+            }
+        });
+    });
+    auto ep = parley::handshake<C1>(std::move(client_t));
+    ASSERT_TRUE(ep.has_value()) << parley::to_string(ep.error());
+    EXPECT_TRUE(run_client_session(std::move(ep).value()));
+    server.join();
+    EXPECT_TRUE(server_ok);
+    EXPECT_EQ(server_gen, parley::negotiated_generation::predecessor);
+}
+
+TEST(Handshake, NegotiatedServesCurrentInFull) {
+    // The same v2 server negotiates with a v2 client:
+    // dispatch serves dual<C2> and the Legacy branch is
+    // usable.
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
+    bool server_ok = false;
+    parley::negotiated_generation server_gen =
+        parley::negotiated_generation::predecessor;
+    std::thread server([&] {
+        auto ep = parley::negotiated_handshake<parley::dual_t<C2>>(
+            std::move(server_t));
+        if (!ep) return;
+        server_gen = ep.value().generation();
+        server_ok = std::move(ep).value().dispatch([](auto&& endpoint) {
+            using ep_t = std::decay_t<decltype(endpoint)>;
+            if constexpr (std::is_same_v<typename ep_t::protocol,
+                                         parley::dual_t<C2>>) {
+                return run_server_v2(std::move(endpoint));
+            } else {
+                return run_server_v1(std::move(endpoint));
+            }
+        });
+    });
+    auto ep = parley::handshake<C2>(std::move(client_t));
+    ASSERT_TRUE(ep.has_value()) << parley::to_string(ep.error());
+    auto sent = parley::flow(std::move(ep).value())
+                    .send(AuthMsg{"reim"})
+                    .done();
+    ASSERT_TRUE(sent.has_value());
+    bool legacy_taken = false;
+    auto matched = std::move(sent).value().match(
+        parley::handler<Welcome>([](auto&&) { return false; }),
+        parley::handler<Denied>([](auto&&) { return false; }),
+        parley::handler<Legacy>([&](auto&&) {
+            legacy_taken = true;
+            return true;
+        }));
+    EXPECT_TRUE(matched.has_value() && matched.value());
+    EXPECT_TRUE(legacy_taken);
+    server.join();
+    EXPECT_TRUE(server_ok);
+    EXPECT_EQ(server_gen, parley::negotiated_generation::current);
+}
+
+TEST(Handshake, NegotiatedRejectsUnrelatedPeer) {
+    auto transports = parley::make_memory_pair();
+    auto server_t = std::move(transports.first);
+    auto client_t = std::move(transports.second);
+    parley::error server_err = parley::error::ok;
+    std::thread server([&] {
+        auto ep = parley::negotiated_handshake<parley::dual_t<C2>>(
+            std::move(server_t));
+        if (!ep) server_err = ep.error();
+    });
+    auto ep = parley::handshake<Other>(std::move(client_t));
+    ASSERT_FALSE(ep.has_value());
+    EXPECT_EQ(ep.error(), parley::error::protocol_mismatch);
+    server.join();
+    EXPECT_EQ(server_err, parley::error::protocol_mismatch);
 }

@@ -262,6 +262,9 @@ parley_compile_fail_test(subtype_index_mismatch
 parley_compile_fail_test(predecessor_not_supertype
     predecessor_not_supertype.cxx
     "parley: protocol is not a subtype: an offer branch")
+parley_compile_fail_test(predecessor_reordered
+    predecessor_reordered.cxx
+    "parley: protocols are subtypes but not wire-compatible")
 parley_compile_fail_test(handshake_as_not_subtype
     handshake_as_not_subtype.cxx
     "parley: protocol is not a subtype: a select branch label")

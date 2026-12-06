@@ -24,10 +24,13 @@
 // the older peer through its predecessor declaration.
 //
 // predecessor<P> declares the previous generation of P.
-// P must be a subtype of its predecessor; the declaration
-// is checked at compile time. protocol_version<P> is
-// informational (carried in the hello for diagnostics);
-// acceptance is fingerprint-based.
+// Native acceptance (handshake) requires
+// wire_compatible_v<P, predecessor_t<P>>: native
+// mixed-generation traffic crosses generations on the
+// wire, so shared branch labels must carry identical
+// indices. protocol_version<P> is informational
+// (carried in the hello for diagnostics); acceptance is
+// fingerprint-based.
 //
 // handshake_as<P, Q>(transport) declares Q on the wire
 // with P as its compat protocol and returns an
@@ -39,14 +42,22 @@
 // from the first byte.
 //
 // A server serving two client generations with
-// generation-specific behavior runs the handshake for
-// the older server protocol: handshake<dual_t<C1>>
-// accepts C1 clients exactly and C2 clients (predecessor
-// C1) through their compat fingerprint, speaking
-// dual_t<C1> to both. Speaking the newer protocol to
-// newer clients while accepting older ones requires
-// dispatching on the negotiated generation, which this
-// version does not provide.
+// generation-specific behavior uses
+// negotiated_handshake<P>: the session generation is
+// the highest generation both sides can speak (each
+// side speaks its own protocol and its declared
+// predecessor). The result is a negotiated_endpoint
+// whose dispatch(visitor) hands the visitor an
+// endpoint of the negotiated generation, spoken in
+// full. Negotiated generations need no subtyping or
+// wire-compatibility relation between P and its
+// predecessor: a predecessor that widens a choice is
+// served exactly. A peer with no common generation
+// fails with protocol_mismatch. Serving both
+// generations natively (speaking P to newer clients
+// and accepting older ones through the compat
+// fingerprint) remains available through handshake
+// when the generations are wire-compatible.
 //
 // Failure behavior: a mismatch returns
 // error::protocol_mismatch (expected/observed carry the
@@ -72,10 +83,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
+#include <variant>
 
 #include <parley/endpoint.hxx>
 #include <parley/fingerprint.hxx>
 #include <parley/framing.hxx>
+#include <parley/match_machinery.hxx>
 #include <parley/protocol.hxx>
 #include <parley/result.hxx>
 #include <parley/subtyping.hxx>
@@ -164,13 +178,15 @@ inline hello decode_hello(const std::uint8_t* in) {
 template <class P>
 constexpr void check_predecessor() {
     if constexpr (!std::is_void_v<predecessor_t<P>>) {
-        assert_subtype<P, predecessor_t<P>>();
+        // Native mixed-generation acceptance requires
+        // wire compatibility, not mere subtyping:
+        // branch indices cross generations.
+        assert_wire_compatible<P, predecessor_t<P>>();
     }
 }
 
 template <class P>
 constexpr hello hello_for() {
-    check_predecessor<P>();
     hello h;
     h.version = protocol_version_v<P>;
     h.fingerprint = protocol_fingerprint_v<P>;
@@ -195,6 +211,15 @@ constexpr bool accepts_hello(const hello& peer) {
     } else {
         return false;
     }
+}
+
+// Whether a peer hello can speak generation Gen in
+// full: it declares dual_t<Gen> as its protocol or as
+// its compat generation.
+template <class Gen>
+constexpr bool peer_speaks(const hello& peer) {
+    constexpr std::uint64_t want = protocol_fingerprint_v<dual_t<Gen>>;
+    return peer.fingerprint == want || peer.compat == want;
 }
 
 template <class Q>
@@ -319,6 +344,126 @@ struct handshake_as_impl<P, Q, Transport, MaxFrame, false> {
 
 }  // namespace detail
 
+// The endpoint produced by a negotiated handshake: an
+// endpoint of the negotiated generation. dispatch
+// hands the endpoint to a visitor; the visitor must
+// return the same type for both generations.
+template <class P, class Transport,
+          std::size_t MaxFrame = default_max_frame>
+class negotiated_endpoint {
+    using pred = predecessor_t<P>;
+
+    static_assert(!std::is_void_v<pred>,
+                  "parley: negotiated_endpoint requires a "
+                  "predecessor declaration; use handshake for "
+                  "single-generation sessions");
+
+public:
+    using protocol = P;
+    using predecessor_protocol = pred;
+    using transport_type = Transport;
+    static constexpr std::size_t max_frame = MaxFrame;
+
+    using current_endpoint = endpoint<P, Transport, MaxFrame>;
+    using predecessor_endpoint = endpoint<pred, Transport, MaxFrame>;
+
+    explicit negotiated_endpoint(current_endpoint ep)
+        : state_(std::move(ep)) {}
+    explicit negotiated_endpoint(predecessor_endpoint ep)
+        : state_(std::move(ep)) {}
+
+    negotiated_endpoint(negotiated_endpoint&&) = default;
+    negotiated_endpoint& operator=(negotiated_endpoint&&) = default;
+    negotiated_endpoint(const negotiated_endpoint&) = delete;
+    negotiated_endpoint& operator=(const negotiated_endpoint&) = delete;
+    ~negotiated_endpoint() = default;
+
+    negotiated_generation generation() const noexcept {
+        return std::holds_alternative<current_endpoint>(state_)
+                   ? negotiated_generation::current
+                   : negotiated_generation::predecessor;
+    }
+
+    bool alive() const noexcept {
+        return std::visit(
+            [](const auto& ep) { return ep.alive(); }, state_);
+    }
+
+    template <class Visitor>
+    auto dispatch(Visitor&& visitor) && -> detail::call_result_t<
+        Visitor&, current_endpoint&&> {
+        using current_result =
+            detail::call_result_t<Visitor&, current_endpoint&&>;
+        using pred_result =
+            detail::call_result_t<Visitor&, predecessor_endpoint&&>;
+        static_assert(std::is_same_v<current_result, pred_result>,
+                      "parley: negotiated dispatch visitor must "
+                      "return the same type for both generations");
+        if (std::holds_alternative<current_endpoint>(state_)) {
+            return visitor(
+                std::move(std::get<current_endpoint>(state_)));
+        }
+        return visitor(
+            std::move(std::get<predecessor_endpoint>(state_)));
+    }
+
+private:
+    std::variant<current_endpoint, predecessor_endpoint> state_;
+};
+
+namespace detail {
+
+template <class P, class Transport, std::size_t MaxFrame, bool Valid>
+struct negotiated_impl;
+
+template <class P, class Transport, std::size_t MaxFrame>
+struct negotiated_impl<P, Transport, MaxFrame, true> {
+    using endpoint_type = negotiated_endpoint<P, Transport, MaxFrame>;
+
+    static result<endpoint_type> run(Transport transport) {
+        using pred = predecessor_t<P>;
+        static_assert(!std::is_void_v<pred>,
+                      "parley: negotiated_handshake requires a "
+                      "predecessor declaration; use handshake "
+                      "for single-generation sessions");
+        Transport& t = transport;
+        auto in = exchange_hello(t, hello_for<P>());
+        if (!in) return in.error_info();
+        const hello peer = decode_hello(in.value().data());
+        if (!hello_magic_ok(in.value().data())) {
+            return mismatch_info<P>(peer);
+        }
+        if (peer_speaks<P>(peer)) {
+            return endpoint_type(
+                typename endpoint_type::current_endpoint(std::move(t)));
+        }
+        if (peer_speaks<pred>(peer)) {
+            return endpoint_type(
+                typename endpoint_type::predecessor_endpoint(
+                    std::move(t)));
+        }
+        return mismatch_info<P>(peer);
+    }
+};
+
+template <class P, class Transport, std::size_t MaxFrame>
+struct negotiated_impl<P, Transport, MaxFrame, false> {
+    static_assert(is_protocol_v<P>,
+                  "parley: negotiated_handshake<P> requires a "
+                  "protocol type");
+    static_assert(vars_bound_v<P>,
+                  "parley: protocol has an unbound var; every var<L> "
+                  "must appear inside a rec<L, ...>");
+
+    using endpoint_type = endpoint<end, Transport, MaxFrame>;
+
+    static result<endpoint_type> run(Transport) {
+        return error_info{error::transport_error, 0, 0};
+    }
+};
+
+}  // namespace detail
+
 template <class P, std::size_t MaxFrame = default_max_frame,
           class Transport>
 auto handshake(Transport&& transport) -> result<typename detail::
@@ -342,6 +487,19 @@ auto handshake_as(Transport&& transport) -> result<typename detail::
         P, Q, std::decay_t<Transport>, MaxFrame,
         detail::is_protocol_v<P> && detail::is_protocol_v<Q> &&
             detail::vars_bound_v<Q>>;
+    return impl::run(std::forward<Transport>(transport));
+}
+
+template <class P, std::size_t MaxFrame = default_max_frame,
+          class Transport>
+auto negotiated_handshake(Transport&& transport)
+    -> result<typename detail::negotiated_impl<
+        P, std::decay_t<Transport>, MaxFrame,
+        detail::is_protocol_v<P> &&
+            detail::vars_bound_v<P>>::endpoint_type> {
+    using impl = detail::negotiated_impl<
+        P, std::decay_t<Transport>, MaxFrame,
+        detail::is_protocol_v<P> && detail::vars_bound_v<P>>;
     return impl::run(std::forward<Transport>(transport));
 }
 

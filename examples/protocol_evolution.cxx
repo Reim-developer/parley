@@ -1,11 +1,13 @@
-// Protocol evolution: a v2 client interoperating with a
-// v1 server. v2 adds a Legacy branch to its offer and
-// declares v1 as its predecessor, so the handshake
-// accepts the older server and the session runs under
-// v1's rules. A mismatched peer is rejected with
-// protocol_mismatch before any session byte. Shows
-// predecessor declarations, handshake version skew, and
-// handshake_as speaking the older protocol directly.
+// Protocol evolution with negotiated generations. A v2
+// server serves v1 and v2 clients from one binary: the
+// negotiated handshake settles the session generation
+// (the highest generation both sides can speak) and
+// dispatch hands the server the endpoint of that
+// generation, spoken in full. v2 widens the server's
+// select with a Legacy branch, which native
+// mixed-generation serving cannot express; negotiation
+// serves it exactly. A mismatched peer is rejected with
+// protocol_mismatch before any session byte.
 
 #include <parley/parley.hxx>
 
@@ -83,6 +85,9 @@ using client_v2 = parley::send<
                         parley::branch<Denied, parley::end>,
                         parley::branch<Legacy, parley::end>>>;
 
+using server_v1 = parley::dual_t<client_v1>;
+using server_v2 = parley::dual_t<client_v2>;
+
 }  // namespace
 
 template <>
@@ -90,16 +95,23 @@ struct parley::predecessor<client_v2> {
     using type = client_v1;
 };
 template <>
+struct parley::predecessor<server_v2> {
+    using type = server_v1;
+};
+template <>
 struct parley::protocol_version<client_v2>
+    : std::integral_constant<std::uint16_t, 2> {};
+template <>
+struct parley::protocol_version<server_v2>
     : std::integral_constant<std::uint16_t, 2> {};
 
 namespace {
 
-using server_ep =
-    parley::endpoint<parley::dual_t<client_v1>, parley::memory_transport>;
+using server_v1_ep = parley::endpoint<server_v1, parley::memory_transport>;
+using server_v2_ep = parley::endpoint<server_v2, parley::memory_transport>;
 
-// The v1 server: handshake, authenticate, answer queries.
-bool run_server(server_ep ep) {
+// The v1 server behavior: authenticate, answer queries.
+bool run_server_v1(server_v1_ep ep) {
     auto auth = parley::flow(std::move(ep)).recv();
     if (!auth) return false;
     auto received = std::move(auth).value();
@@ -132,14 +144,50 @@ bool run_server(server_ep ep) {
     return true;
 }
 
-bool run_v2_client(parley::memory_transport transport) {
-    auto ep = parley::handshake<client_v2>(std::move(transport));
+// The v2 server behavior: legacy users take the Legacy
+// branch, which exists only in v2.
+bool run_server_v2(server_v2_ep ep) {
+    auto auth = parley::flow(std::move(ep)).recv();
+    if (!auth) return false;
+    auto received = std::move(auth).value();
+    std::printf("server: auth from %s\n", received.msg.user.c_str());
+    auto selected =
+        parley::flow(std::move(received.next)).select(Legacy{}).done();
+    return selected.has_value();
+}
+
+// One server binary: negotiate, then dispatch on the
+// settled generation.
+bool run_server(parley::memory_transport transport) {
+    auto ep = parley::negotiated_handshake<server_v2>(std::move(transport));
+    if (!ep) {
+        std::printf("server: handshake failed: %s\n",
+                    parley::to_string(ep.error()));
+        return false;
+    }
+    std::printf("server: negotiated generation %s\n",
+                ep.value().generation() ==
+                        parley::negotiated_generation::current
+                    ? "v2"
+                    : "v1");
+    return std::move(ep).value().dispatch([](auto&& endpoint) {
+        using ep_t = std::decay_t<decltype(endpoint)>;
+        if constexpr (std::is_same_v<typename ep_t::protocol, server_v2>) {
+            return run_server_v2(std::move(endpoint));
+        } else {
+            return run_server_v1(std::move(endpoint));
+        }
+    });
+}
+
+bool run_v1_client(parley::memory_transport transport) {
+    auto ep = parley::handshake<client_v1>(std::move(transport));
     if (!ep) {
         std::printf("client: handshake failed: %s\n",
                     parley::to_string(ep.error()));
         return false;
     }
-    std::printf("client: handshake ok (v2 client, v1 server)\n");
+    std::printf("client: handshake ok (v1 client)\n");
     auto sent = parley::flow(std::move(ep).value()).send(Auth{"reim"}).done();
     if (!sent) return false;
     auto m = std::move(sent).value().match(
@@ -155,6 +203,22 @@ bool run_v2_client(parley::memory_transport transport) {
                 parley::flow(std::move(got.next)).select(Quit{}).done();
             return got.msg.n == 8 && done.has_value();
         }),
+        parley::handler<Denied>([](auto&&) { return false; }));
+    return m.has_value() && m.value();
+}
+
+bool run_v2_client(parley::memory_transport transport) {
+    auto ep = parley::handshake<client_v2>(std::move(transport));
+    if (!ep) {
+        std::printf("client: handshake failed: %s\n",
+                    parley::to_string(ep.error()));
+        return false;
+    }
+    std::printf("client: handshake ok (v2 client)\n");
+    auto sent = parley::flow(std::move(ep).value()).send(Auth{"reim"}).done();
+    if (!sent) return false;
+    auto m = std::move(sent).value().match(
+        parley::handler<Welcome>([](auto&&) { return false; }),
         parley::handler<Denied>([](auto&&) { return false; }),
         parley::handler<Legacy>([](auto&&) {
             std::printf("client: legacy branch taken\n");
@@ -180,12 +244,19 @@ int main() {
         auto server_t = std::move(transports.first);
         auto client_t = std::move(transports.second);
         bool server_ok = false;
-        std::thread server([&] {
-            auto ep =
-                parley::handshake<parley::dual_t<client_v1>>(
-                    std::move(server_t));
-            server_ok = ep.has_value() && run_server(std::move(ep).value());
-        });
+        std::thread server(
+            [&] { server_ok = run_server(std::move(server_t)); });
+        const bool client_ok = run_v1_client(std::move(client_t));
+        server.join();
+        if (!client_ok || !server_ok) return 1;
+    }
+    {
+        auto transports = parley::make_memory_pair();
+        auto server_t = std::move(transports.first);
+        auto client_t = std::move(transports.second);
+        bool server_ok = false;
+        std::thread server(
+            [&] { server_ok = run_server(std::move(server_t)); });
         const bool client_ok = run_v2_client(std::move(client_t));
         server.join();
         if (!client_ok || !server_ok) return 1;
@@ -195,9 +266,8 @@ int main() {
         auto server_t = std::move(transports.first);
         auto client_t = std::move(transports.second);
         std::thread server([&] {
-            auto ep =
-                parley::handshake<parley::dual_t<client_v1>>(
-                    std::move(server_t));
+            auto ep = parley::negotiated_handshake<server_v2>(
+                std::move(server_t));
             if (ep) {
                 std::printf("server: unexpected handshake success\n");
             }
