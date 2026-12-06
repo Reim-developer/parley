@@ -25,6 +25,8 @@ struct Loop {};
 struct Loop2 {};
 struct Ping {};
 struct Pong {};
+struct NumberedA {};
+struct NumberedB {};
 
 struct AuthMsg {
     std::string user;
@@ -72,6 +74,12 @@ template <>
 struct parley::label_id<Pong> : std::integral_constant<std::uint64_t, 7> {};
 template <>
 struct parley::label_id<Extra> : std::integral_constant<std::uint64_t, 8> {};
+template <>
+struct parley::label_id<NumberedA>
+    : std::integral_constant<std::uint64_t, 9> {};
+template <>
+struct parley::label_id<NumberedB>
+    : std::integral_constant<std::uint64_t, 10> {};
 
 // User-asserted wire relation: std::string and
 // std::vector<uint8_t> share the length-prefixed byte
@@ -373,20 +381,20 @@ static_assert(parley::payload_tag_v<char> ==
 
 // Documented limits, pinned so they cannot change silently:
 // distinct enums with the same underlying type share a tag
-// unless payload_tag is specialized; labels without a
-// label_id specialization are indistinguishable.
+// unless payload_tag is specialized. Branch labels are
+// distinguished by their explicit label_id values;
+// fingerprinting a label without one is a compile-time
+// error (see the label_id_missing compile-fail case).
 enum class OtherColor : std::uint8_t { a, b };
 static_assert(parley::payload_tag_v<Color> ==
                   parley::payload_tag_v<OtherColor>,
               "same-underlying enums share a tag by default");
 
-struct UnnumberedA {};
-struct UnnumberedB {};
 static_assert(protocol_fingerprint_v<parley::select<
-                  parley::branch<UnnumberedA, parley::end>>> ==
+                  parley::branch<NumberedA, parley::end>>> !=
                   protocol_fingerprint_v<parley::select<
-                      parley::branch<UnnumberedB, parley::end>>>,
-              "labels without label_id collide by default");
+                      parley::branch<NumberedB, parley::end>>>,
+              "distinct label_id values distinguish labels");
 
 }  // namespace
 

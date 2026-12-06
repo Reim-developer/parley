@@ -149,6 +149,11 @@ struct parley::payload_tag<FuzzMsgV2>
 template <>
 struct parley::payload_tag<Ack> : parley::field_tags<std::uint32_t> {};
 
+template <>
+struct parley::label_id<FQuery> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<FQuit> : std::integral_constant<std::uint64_t, 2> {};
+
 // proto_v2 payloads are subtypes of proto_v1 payloads
 // (extra field appended), so v2 may declare v1 as its
 // predecessor.

@@ -166,3 +166,12 @@ struct parley::codec<mp_fail::Auth>
 template <>
 struct parley::codec<mp_fail::Welcome>
     : parley::struct_codec<mp_fail::Welcome, &mp_fail::Welcome::id> {};
+template <>
+struct parley::label_id<mp_fail::Query>
+    : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<mp_fail::Quit>
+    : std::integral_constant<std::uint64_t, 2> {};
+template <>
+struct parley::label_id<mp_fail::Ping>
+    : std::integral_constant<std::uint64_t, 3> {};

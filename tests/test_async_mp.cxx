@@ -394,6 +394,12 @@ struct payload_tag<Bye> : field_tags<std::uint32_t> {};
 template <>
 struct payload_tag<LogEntry> : field_tags<std::uint32_t> {};
 template <>
+struct label_id<Query> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct label_id<Quit> : std::integral_constant<std::uint64_t, 2> {};
+template <>
+struct label_id<Ping> : std::integral_constant<std::uint64_t, 3> {};
+template <>
 struct global_predecessor<auth_log_v3> {
     using type = auth_log;
 };

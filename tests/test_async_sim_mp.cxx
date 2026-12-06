@@ -634,6 +634,15 @@ struct parley::payload_tag<SimReq> : parley::field_tags<std::uint32_t> {};
 template <>
 struct parley::payload_tag<SimBye> : parley::field_tags<std::uint32_t> {};
 template <>
+struct parley::label_id<SimQuery>
+    : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<SimQuit>
+    : std::integral_constant<std::uint64_t, 2> {};
+template <>
+struct parley::label_id<SimPing>
+    : std::integral_constant<std::uint64_t, 3> {};
+template <>
 struct parley::payload_subtype<SimReq, SimAuth> : std::true_type {};
 template <>
 struct parley::payload_subtype<SimAuth, SimReq> : std::true_type {};

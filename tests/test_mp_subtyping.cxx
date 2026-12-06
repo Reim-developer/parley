@@ -302,6 +302,12 @@ template <>
 struct parley::payload_tag<Auth> : parley::field_tags<std::uint32_t> {};
 template <>
 struct parley::payload_tag<Welcome> : parley::field_tags<std::uint32_t> {};
+template <>
+struct parley::label_id<Query> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<Quit> : std::integral_constant<std::uint64_t, 2> {};
+template <>
+struct parley::label_id<Ping> : std::integral_constant<std::uint64_t, 3> {};
 
 namespace {
 
@@ -786,18 +792,20 @@ using g1_renamed = parley::global<
 }  // namespace
 
 TEST(MpFingerprint, PinnedValues) {
-    // Pinned: identical under gcc and clang.
-    EXPECT_EQ(parley::global_fingerprint_v<g1>, 0xf0ab3b14188fb4f6ull);
-    EXPECT_EQ(parley::global_fingerprint_v<g2>, 0xc44b196929cea535ull);
+    // Pinned: identical under gcc and clang. Values
+    // reflect the explicit label ids above (Query 1,
+    // Quit 2, Ping 3).
+    EXPECT_EQ(parley::global_fingerprint_v<g1>, 0xfd61dea5a9dabee5ull);
+    EXPECT_EQ(parley::global_fingerprint_v<g2>, 0xff6577261aa306dbull);
     EXPECT_EQ((parley::local_fingerprint_v<parley::project_t<g1, Client>,
                                            roles3>),
-              0x3c95b89991b7dba2ull);
+              0x9b583fab7ad409efull);
     EXPECT_EQ((parley::local_fingerprint_v<parley::project_t<g1, Server>,
                                            roles3>),
-              0x44a4289e7005f5b9ull);
+              0x0d910b07138cb264ull);
     EXPECT_EQ((parley::local_fingerprint_v<parley::project_t<g1, Logger>,
                                            roles3>),
-              0x6b3c0648e6bda6a7ull);
+              0x6449243d2ae20e08ull);
 }
 
 TEST(MpFingerprint, GenerationsDifferWhereProjectionsDiffer) {

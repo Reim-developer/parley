@@ -42,6 +42,11 @@ struct parley::payload_tag<Resp> : parley::field_tags<std::uint32_t> {};
 template <>
 struct parley::payload_subtype<ReqV2, ReqV1> : std::true_type {};
 
+template <>
+struct parley::label_id<Query> : std::integral_constant<std::uint64_t, 1> {};
+template <>
+struct parley::label_id<Quit> : std::integral_constant<std::uint64_t, 2> {};
+
 using proto_v1 = parley::rec<
     Loop, parley::select<
               parley::branch<Query, parley::seq<parley::send<ReqV1>,

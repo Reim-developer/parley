@@ -450,6 +450,12 @@ parley_compile_fail_test(var_not_last
     var_not_last.cxx "parley: var<...> must be the last element of seq<...>")
 parley_compile_fail_test(payload_tag_missing
     payload_tag_missing.cxx "parley: no payload_tag for this payload type")
+parley_compile_fail_test(label_id_missing
+    label_id_missing.cxx "parley: no label_id for this branch label")
+parley_compile_fail_test(label_id_duplicate
+    label_id_duplicate.cxx "parley: duplicate label_id in this protocol")
+parley_compile_fail_test(mp_label_id_missing
+    mp_label_id_missing.cxx "parley: no label_id for this branch label")
 parley_compile_fail_test(memcpy_codec_nontrivial
     memcpy_codec_nontrivial.cxx "parley: memcpy_codec requires a trivially copyable type")
 parley_compile_fail_test(handshake_not_protocol
