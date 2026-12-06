@@ -30,6 +30,8 @@ jobs:
       - name: Fuzz
         run: |
           mkdir -p corpus corpus_handshake
+          cp fuzz/corpus/* corpus/
+          cp fuzz/corpus_handshake/* corpus_handshake/
           ./build/fuzz_frame -max_total_time=60 corpus
           ./build/gen_handshake_corpus corpus_handshake
           ./build/fuzz_handshake -max_total_time=60 corpus_handshake
