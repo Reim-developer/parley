@@ -1,0 +1,36 @@
+name: Compile budget
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compile-budget-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile-budget:
+    name: compile-budget (ubuntu, ${{ matrix.label }}, C++20)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: gcc
+            cxx: g++
+          - label: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: |
+          export CXX="${{ matrix.cxx }}"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DPARLEY_COMPILE_BUDGET=ON
+
+      - name: Test
+        run: ctest --test-dir build -R compile_budget --output-on-failure
