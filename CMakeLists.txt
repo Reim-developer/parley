@@ -41,6 +41,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.23)
             include/parley/match_machinery.hxx
             include/parley/memory_transport.hxx
             include/parley/mp_endpoint.hxx
+            include/parley/mp_subtyping.hxx
             include/parley/mp_transport.hxx
             include/parley/outcome.hxx
             include/parley/parley.hxx

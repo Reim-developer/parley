@@ -36,6 +36,7 @@ add_executable(parley_tests
     tests/test_mp.cxx
     tests/test_property.cxx
     tests/test_subtyping.cxx
+    tests/test_mp_subtyping.cxx
     tests/test_handshake.cxx
     tests/test_hostile.cxx
 )
@@ -64,7 +65,8 @@ if(MSVC)
     # check over many protocol pairs; serialize MSVC
     # codegen for it, as for the multiparty flow TU.
     set_source_files_properties(
-        tests/test_subtyping.cxx tests/test_handshake.cxx
+        tests/test_subtyping.cxx tests/test_mp_subtyping.cxx
+        tests/test_handshake.cxx
         tests/test_async_handshake.cxx tests/test_hostile.cxx
         PROPERTIES COMPILE_OPTIONS "/cgthreads1")
 endif()
@@ -261,6 +263,48 @@ parley_compile_fail_test(predecessor_not_supertype
 parley_compile_fail_test(handshake_as_not_subtype
     handshake_as_not_subtype.cxx
     "parley: protocol is not a subtype: a select branch label")
+parley_compile_fail_test(mp_subtype_select_width
+    mp_subtype_select_width.cxx
+    "parley: local protocol is not a subtype: a select branch label")
+parley_compile_fail_test(mp_subtype_offer_width
+    mp_subtype_offer_width.cxx
+    "parley: local protocol is not a subtype: an offer branch")
+parley_compile_fail_test(mp_subtype_recipients
+    mp_subtype_recipients.cxx
+    "parley: local protocol is not a subtype: the selection recipients differ")
+parley_compile_fail_test(mp_subtype_payload
+    mp_subtype_payload.cxx
+    "parley: local protocol is not a subtype: message payload types")
+parley_compile_fail_test(mp_subtype_role_mismatch
+    mp_subtype_role_mismatch.cxx
+    "parley: local protocol is not a subtype: the peer role differs")
+parley_compile_fail_test(mp_subtype_head_mismatch
+    mp_subtype_head_mismatch.cxx
+    "parley: local protocol is not a subtype: operation mismatch")
+parley_compile_fail_test(mp_subtype_var_mismatch
+    mp_subtype_var_mismatch.cxx
+    "parley: local protocol is not a subtype: recursion variables")
+parley_compile_fail_test(mp_subtype_width
+    mp_subtype_width.cxx
+    "parley: multiparty protocols are not subtypes: the interaction mapping differs")
+parley_compile_fail_test(mp_subtype_mapping
+    mp_subtype_mapping.cxx
+    "parley: multiparty protocols are not subtypes: the interaction mapping differs")
+parley_compile_fail_test(mp_subtype_reorder_wire
+    mp_subtype_reorder_wire.cxx
+    "parley: local protocols are subtypes but not wire-compatible")
+parley_compile_fail_test(mp_subtype_roles
+    mp_subtype_roles.cxx
+    "parley: multiparty protocols declare different roles lists")
+parley_compile_fail_test(mp_subtype_choice_knowledge
+    mp_subtype_choice_knowledge.cxx
+    "parley: global choice is not projectable")
+parley_compile_fail_test(mp_subtype_order_swap
+    mp_subtype_order_swap.cxx
+    "parley: local protocol is not a subtype: the peer role differs")
+parley_compile_fail_test(mp_subtype_invalid_global
+    mp_subtype_invalid_global.cxx
+    "parley: multiparty subtyping requires global protocol types")
 
 parley_compile_fail_test(send_at_select_head
     send_at_select_head.cxx "parley: protocol expects select here, not send")
