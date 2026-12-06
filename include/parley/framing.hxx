@@ -208,6 +208,11 @@ result<void> read_exact(Transport& t, std::uint8_t* data, std::size_t size,
                 return closed_frame_info(at_frame_start, size, got);
             case recv_status::error:
                 return error::transport_error;
+            default:
+                // An out-of-range status is a transport
+                // contract violation; fail the operation
+                // instead of consuming further outcomes.
+                return error::transport_error;
         }
     }
     return {};
