@@ -533,33 +533,55 @@ public:
         std::conditional_t<detail::head_kind_v<P> == detail::head_kind::recv,
                            detail::head_msg_t<P>, std::monostate>,
         endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
+        return std::move(*this).recv_impl(std::integral_constant<
+            bool, detail::head_kind_v<P> == detail::head_kind::recv &&
+                      detail::has_codec_v<detail::head_msg_t<P>>>{});
+    }
+
+   private:
+    // The dispatch keeps an ill-formed recv (wrong head
+    // or missing codec) on a path containing only the
+    // curated diagnostic asserts, so no compiler reports
+    // a conversion error from the success construction
+    // instead of the protocol diagnostic.
+    auto recv_impl(std::false_type) && -> result<received<
+        std::conditional_t<detail::head_kind_v<P> == detail::head_kind::recv,
+                           detail::head_msg_t<P>, std::monostate>,
+        endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
+        detail::assert_recv_head<P>();
+        detail::assert_message_codec<detail::head_msg_t<P>>();
+        return error::decode_failed;
+    }
+
+    auto recv_impl(std::true_type) && -> result<received<
+        std::conditional_t<detail::head_kind_v<P> == detail::head_kind::recv,
+                           detail::head_msg_t<P>, std::monostate>,
+        endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
         detail::assert_recv_head<P>();
         detail::assert_message_codec<detail::head_msg_t<P>>();
         if (!state_.alive) return error::invalid_state;
         state_.alive = false;
-        if constexpr (detail::has_codec_v<detail::head_msg_t<P>>) {
-            auto decoded =
-                detail::core_recv<Transport, detail::head_msg_t<P>,
-                                  MaxFrame>(state_);
-            if (!decoded) {
-                // would_block is not a failure: the endpoint
-                // stays alive and the recv may be retried.
-                if (decoded.error() == error::would_block) {
-                    state_.alive = true;
-                }
-                return decoded.error_info();
+        auto decoded =
+            detail::core_recv<Transport, detail::head_msg_t<P>,
+                              MaxFrame>(state_);
+        if (!decoded) {
+            // would_block is not a failure: the endpoint
+            // stays alive and the recv may be retried.
+            if (decoded.error() == error::would_block) {
+                state_.alive = true;
             }
-            return received<
-                std::conditional_t<detail::head_kind_v<P> ==
-                                       detail::head_kind::recv,
-                                   detail::head_msg_t<P>, std::monostate>,
-                endpoint<detail::next_t<P>, Transport, MaxFrame>>{
-                std::move(decoded).value(),
-                take_next<detail::next_t<P>>()};
-        } else {
-            return error::decode_failed;
+            return decoded.error_info();
         }
+        return received<
+            std::conditional_t<detail::head_kind_v<P> ==
+                                   detail::head_kind::recv,
+                               detail::head_msg_t<P>, std::monostate>,
+            endpoint<detail::next_t<P>, Transport, MaxFrame>>{
+            std::move(decoded).value(),
+            take_next<detail::next_t<P>>()};
     }
+
+   public:
 
     // Chooses a branch of a select. The label is a tag type;
     // pass an instance (select(Quit{})) so the label is

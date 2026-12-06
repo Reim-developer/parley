@@ -416,6 +416,44 @@ public:
                                detail::lhead_kind::recv,
                            detail::lhead_msg_t<Local>, std::monostate>,
         mp_endpoint<G, Role, Transport, MaxFrame, detail::lnext_t<Local>>>> {
+        return std::move(*this).template recv_from_impl<From>(
+            std::integral_constant<
+                bool, detail::lhead_kind_v<Local> ==
+                              detail::lhead_kind::recv &&
+                          std::is_same_v<From,
+                                         detail::lhead_role_t<Local>> &&
+                          detail::has_codec_v<
+                              detail::lhead_msg_t<Local>>>{});
+    }
+
+   private:
+    // The dispatch keeps an ill-formed recv_from (wrong
+    // head, wrong role, or missing codec) on a path
+    // containing only the curated diagnostic asserts, so
+    // no compiler reports a conversion error from the
+    // success construction instead of the protocol
+    // diagnostic.
+    template <class From>
+    auto recv_from_impl(std::false_type) && -> result<received<
+        std::conditional_t<detail::lhead_kind_v<Local> ==
+                               detail::lhead_kind::recv,
+                           detail::lhead_msg_t<Local>, std::monostate>,
+        mp_endpoint<G, Role, Transport, MaxFrame, detail::lnext_t<Local>>>> {
+        detail::assert_lrecv_head<Local>();
+        static_assert(
+            detail::lhead_kind_v<Local> != detail::lhead_kind::recv ||
+                std::is_same_v<From, detail::lhead_role_t<Local>>,
+            "parley: protocol expects recv from a different role here");
+        detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        return error::decode_failed;
+    }
+
+    template <class From>
+    auto recv_from_impl(std::true_type) && -> result<received<
+        std::conditional_t<detail::lhead_kind_v<Local> ==
+                               detail::lhead_kind::recv,
+                           detail::lhead_msg_t<Local>, std::monostate>,
+        mp_endpoint<G, Role, Transport, MaxFrame, detail::lnext_t<Local>>>> {
         detail::assert_lrecv_head<Local>();
         static_assert(
             detail::lhead_kind_v<Local> != detail::lhead_kind::recv ||
@@ -424,32 +462,29 @@ public:
         detail::assert_message_codec<detail::lhead_msg_t<Local>>();
         if (!state_.core.alive) return error::invalid_state;
         state_.core.alive = false;
-        if constexpr (detail::has_codec_v<detail::lhead_msg_t<Local>> &&
-                      std::is_same_v<From, detail::lhead_role_t<Local>>) {
-            constexpr std::size_t peer =
-                detail::role_index_v<From, roles_list>;
-            auto decoded = detail::mp_core_recv<Transport,
-                                                detail::lhead_msg_t<Local>,
-                                                MaxFrame>(state_, peer);
-            if (!decoded) {
-                if (decoded.error() == error::would_block) {
-                    state_.core.alive = true;
-                }
-                return decoded.error_info();
+        constexpr std::size_t peer =
+            detail::role_index_v<From, roles_list>;
+        auto decoded = detail::mp_core_recv<Transport,
+                                            detail::lhead_msg_t<Local>,
+                                            MaxFrame>(state_, peer);
+        if (!decoded) {
+            if (decoded.error() == error::would_block) {
+                state_.core.alive = true;
             }
-            return received<
-                std::conditional_t<detail::lhead_kind_v<Local> ==
-                                       detail::lhead_kind::recv,
-                                   detail::lhead_msg_t<Local>,
-                                   std::monostate>,
-                mp_endpoint<G, Role, Transport, MaxFrame,
-                            detail::lnext_t<Local>>>{
-                std::move(decoded).value(),
-                take_next<detail::lnext_t<Local>>()};
-        } else {
-            return error::decode_failed;
+            return decoded.error_info();
         }
+        return received<
+            std::conditional_t<detail::lhead_kind_v<Local> ==
+                                   detail::lhead_kind::recv,
+                               detail::lhead_msg_t<Local>,
+                               std::monostate>,
+            mp_endpoint<G, Role, Transport, MaxFrame,
+                        detail::lnext_t<Local>>>{
+            std::move(decoded).value(),
+            take_next<detail::lnext_t<Local>>()};
     }
+
+   public:
 
     template <class Label>
     [[nodiscard]] auto select(Label) && -> result<mp_endpoint<
