@@ -60,6 +60,35 @@ using auth_log = parley::global<
                                              parley::gmsg<Server, Logger,
                                                           LogEntry>>>>>>>;
 
+// Generation 2: query/bye payloads refined to enums
+// with the same underlying types as Request/Bye fields
+// (wire-equivalent through the struct codec field).
+enum class ReqKind : std::uint32_t { get = 1, put = 2, del = 3 };
+enum class ByeCode : std::uint32_t { done = 3 };
+
+using auth_log_v2 = parley::global<
+    parley::roles<Client, Server, Logger>,
+    parley::gseq<
+        parley::gmsg<Client, Server, Auth>,
+        parley::gmsg<Server, Client, Welcome>,
+        parley::grec<
+            Loop,
+            parley::gchoice<
+                Client,
+                parley::gbranch<Query,
+                                parley::gseq<parley::gmsg<Client, Server,
+                                                          ReqKind>,
+                                             parley::gmsg<Server, Logger,
+                                                          LogEntry>,
+                                             parley::gmsg<Server, Client,
+                                                          Response>,
+                                             parley::gvar<Loop>>>,
+                parley::gbranch<Quit,
+                                parley::gseq<parley::gmsg<Client, Server,
+                                                          ByeCode>,
+                                             parley::gmsg<Server, Logger,
+                                                          LogEntry>>>>>>>;
+
 }  // namespace
 
 namespace parley {
@@ -75,6 +104,16 @@ template <>
 struct codec<Bye> : struct_codec<Bye, &Bye::n> {};
 template <>
 struct codec<LogEntry> : struct_codec<LogEntry, &LogEntry::n> {};
+// Request/Bye encode as their single uint32 field, so
+// the enum refinements are wire-equivalent.
+template <>
+struct payload_subtype<ReqKind, Request> : std::true_type {};
+template <>
+struct payload_subtype<Request, ReqKind> : std::true_type {};
+template <>
+struct payload_subtype<ByeCode, Bye> : std::true_type {};
+template <>
+struct payload_subtype<Bye, ByeCode> : std::true_type {};
 }  // namespace parley
 
 namespace {
@@ -253,6 +292,25 @@ TEST(AsyncMp, AuthLogSession) {
     ASSERT_TRUE(logger_result) << parley::to_string(logger_result.error());
     EXPECT_EQ(logger_result.value(),
               (std::vector<std::uint32_t>{1, 2, 3, 3}));
+}
+
+TEST(AsyncMp, CoercedSession) {
+    // A v2 client and logger coerced to auth_log at
+    // session start run the v1 drivers unchanged.
+    auto [client, server, logger] =
+        parley::make_async_mp_session<auth_log_v2>();
+    auto server_task =
+        run_server(std::move(server).coerce<auth_log>());
+    auto logger_task =
+        run_logger(std::move(logger).coerce<auth_log>());
+    server_task.start();
+    logger_task.start();
+    auto client_result = parley::sync_wait(
+        run_client(std::move(client).coerce<auth_log>()));
+    ASSERT_TRUE(client_result) << parley::to_string(client_result.error());
+    EXPECT_EQ(client_result.value(), 3);
+    ASSERT_TRUE(server_task.done());
+    ASSERT_TRUE(logger_task.done());
 }
 
 TEST(AsyncMp, CancelledReceive) {

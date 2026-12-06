@@ -305,6 +305,15 @@ parley_compile_fail_test(mp_subtype_order_swap
 parley_compile_fail_test(mp_subtype_invalid_global
     mp_subtype_invalid_global.cxx
     "parley: multiparty subtyping requires global protocol types")
+parley_compile_fail_test(mp_coerce_not_subtype
+    mp_coerce_not_subtype.cxx
+    "parley: multiparty protocols are not subtypes: the interaction mapping differs")
+parley_compile_fail_test(mp_coerce_mid_session
+    mp_coerce_mid_session.cxx
+    "parley: coerce requires a session-start endpoint")
+parley_compile_fail_test(mp_coerce_local_reorder
+    mp_coerce_local_reorder.cxx
+    "parley: local protocols are subtypes but not wire-compatible")
 
 parley_compile_fail_test(send_at_select_head
     send_at_select_head.cxx "parley: protocol expects select here, not send")

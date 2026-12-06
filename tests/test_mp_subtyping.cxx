@@ -4,7 +4,13 @@
 #include <parley/parley.hxx>
 
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -475,4 +481,265 @@ TEST(MpSubtyping, AssertFunctionsAcceptRefinements) {
                             parley::project_t<g1, Server>>();
     parley::assert_lwire_compatible<parley::project_t<g2, Client>,
                                     parley::project_t<g1, Client>>();
+}
+
+// --- coercion sessions --------------------------------------------------
+
+namespace {
+
+// A transport wrapping mp_channel that records every
+// byte sent, keyed by (sender role index, peer index).
+struct recording_channel {
+    parley::mp_channel inner;
+    std::size_t self = 0;
+    std::shared_ptr<std::mutex> mutex;
+    std::shared_ptr<std::map<std::pair<std::size_t, std::size_t>,
+                             std::vector<std::uint8_t>>>
+        traffic;
+
+    bool send_to(std::size_t peer, const std::uint8_t* data,
+                 std::size_t size) {
+        {
+            std::lock_guard<std::mutex> lock(*mutex);
+            auto& bytes = (*traffic)[{self, peer}];
+            bytes.insert(bytes.end(), data, data + size);
+        }
+        return inner.send_to(peer, data, size);
+    }
+
+    parley::recv_outcome recv_from(std::size_t peer, std::uint8_t* data,
+                                   std::size_t size) {
+        return inner.recv_from(peer, data, size);
+    }
+};
+
+struct recorded_session {
+    bool client_ok = false;
+    bool server_ok = false;
+    bool logger_ok = false;
+    std::map<std::pair<std::size_t, std::size_t>, std::vector<std::uint8_t>>
+        traffic;
+};
+
+template <class G, class Req, class Bye>
+bool run_client(parley::mp_endpoint<G, Client, recording_channel> ep,
+                Req req, Bye bye) {
+    auto sent = std::move(ep).send_to(Server{}, Auth{7});
+    if (!sent) return false;
+    auto welcome = std::move(sent).value().recv_from(Server{});
+    if (!welcome || welcome.value().msg.id != 9) return false;
+    auto sel = std::move(welcome).value().next.select(Query{});
+    if (!sel) return false;
+    auto req_sent = std::move(sel).value().send_to(Server{}, req);
+    if (!req_sent) return false;
+    auto resp = std::move(req_sent).value().recv_from(Server{});
+    if (!resp || resp.value().msg != 42u) return false;
+    auto quit = std::move(resp).value().next.select(Quit{});
+    if (!quit) return false;
+    auto bye_sent = std::move(quit).value().send_to(Server{}, bye);
+    return bye_sent.has_value();
+}
+
+template <class G>
+bool run_server(parley::mp_endpoint<G, Server, recording_channel> ep) {
+    auto auth = std::move(ep).recv_from(Client{});
+    if (!auth || auth.value().msg.id != 7) return false;
+    auto sent = std::move(auth).value().next.send_to(Client{}, Welcome{9});
+    if (!sent) return false;
+    auto m = std::move(sent).value().match(
+        parley::handler<Query>([](auto&& branch_ep) {
+            auto req = std::move(branch_ep).template recv_from<Client>();
+            if (!req) return false;
+            auto logged = std::move(req).value().next.send_to(
+                Logger{}, std::uint8_t{1});
+            if (!logged) return false;
+            auto resp = std::move(logged).value().send_to(
+                Client{}, std::uint32_t{42});
+            if (!resp) return false;
+            auto m2 = std::move(resp).value().match(
+                parley::handler<Query>([](auto&&) { return false; }),
+                parley::handler<Quit>([](auto&& quit_ep) {
+                    auto bye =
+                        std::move(quit_ep).template recv_from<Client>();
+                    if (!bye) return false;
+                    auto logged2 = std::move(bye).value().next.send_to(
+                        Logger{}, std::uint8_t{2});
+                    return logged2.has_value();
+                }));
+            return m2.has_value() && m2.value();
+        }),
+        parley::handler<Quit>([](auto&&) { return false; }));
+    return m.has_value() && m.value();
+}
+
+template <class G>
+bool run_logger(parley::mp_endpoint<G, Logger, recording_channel> ep) {
+    // The Logger projection receives the log before the
+    // selection offer: lrec<Loop, lrecv<Server, u8,
+    // loffer<Client, Query: lvar, Quit: lend>>>.
+    auto first = std::move(ep).recv_from(Server{});
+    if (!first || first.value().msg != std::uint8_t{1}) return false;
+    auto m = std::move(first).value().next.match(
+        parley::handler<Query>([](auto&& branch_ep) {
+            auto second =
+                std::move(branch_ep).template recv_from<Server>();
+            if (!second || second.value().msg != std::uint8_t{2}) {
+                return false;
+            }
+            auto m2 = std::move(second).value().next.match(
+                parley::handler<Query>([](auto&&) { return false; }),
+                parley::handler<Quit>([](auto&&) { return true; }));
+            return m2.has_value() && m2.value();
+        }),
+        parley::handler<Quit>([](auto&&) { return false; }));
+    return m.has_value() && m.value();
+}
+
+struct session_harness {
+    parley::mp_memory_hub hub{3};
+    std::shared_ptr<std::mutex> mutex = std::make_shared<std::mutex>();
+    std::shared_ptr<std::map<std::pair<std::size_t, std::size_t>,
+                             std::vector<std::uint8_t>>>
+        traffic = std::make_shared<std::map<
+            std::pair<std::size_t, std::size_t>, std::vector<std::uint8_t>>>();
+
+    recording_channel channel(std::size_t self) {
+        recording_channel ch;
+        ch.inner = hub.channel(self);
+        ch.self = self;
+        ch.mutex = mutex;
+        ch.traffic = traffic;
+        return ch;
+    }
+
+    recorded_session finish(bool client_ok, bool server_ok, bool logger_ok) {
+        recorded_session out;
+        out.client_ok = client_ok;
+        out.server_ok = server_ok;
+        out.logger_ok = logger_ok;
+        out.traffic = *traffic;
+        return out;
+    }
+};
+
+recorded_session run_pure_g1() {
+    session_harness h;
+    bool server_ok = false;
+    bool logger_ok = false;
+    std::thread server_thread([&] {
+        server_ok = run_server<g1>(
+            parley::mp_endpoint<g1, Server, recording_channel>(
+                h.channel(1)));
+    });
+    std::thread logger_thread([&] {
+        logger_ok = run_logger<g1>(
+            parley::mp_endpoint<g1, Logger, recording_channel>(
+                h.channel(2)));
+    });
+    const bool client_ok = run_client<g1>(
+        parley::mp_endpoint<g1, Client, recording_channel>(h.channel(0)),
+        std::uint32_t{2}, std::uint32_t{7});
+    server_thread.join();
+    logger_thread.join();
+    return h.finish(client_ok, server_ok, logger_ok);
+}
+
+recorded_session run_coerced() {
+    session_harness h;
+    bool server_ok = false;
+    bool logger_ok = false;
+    std::thread server_thread([&] {
+        server_ok = run_server<g1>(
+            parley::mp_endpoint<g1, Server, recording_channel>(
+                h.channel(1)));
+    });
+    std::thread logger_thread([&] {
+        parley::mp_endpoint<g2, Logger, recording_channel> ep(h.channel(2));
+        logger_ok = run_logger<g1>(std::move(ep).coerce<g1>());
+    });
+    parley::mp_endpoint<g2, Client, recording_channel> client_ep(
+        h.channel(0));
+    const bool client_ok = run_client<g1>(
+        std::move(client_ep).coerce<g1>(), std::uint32_t{2},
+        std::uint32_t{7});
+    server_thread.join();
+    logger_thread.join();
+    return h.finish(client_ok, server_ok, logger_ok);
+}
+
+// Native mixed generation: the g2 client and logger run
+// their own local protocols (enum payloads) against the
+// g1 server. Wire compatibility makes the traffic
+// byte-identical to pure g1.
+recorded_session run_native_mixed() {
+    session_harness h;
+    bool server_ok = false;
+    bool logger_ok = false;
+    std::thread server_thread([&] {
+        server_ok = run_server<g1>(
+            parley::mp_endpoint<g1, Server, recording_channel>(
+                h.channel(1)));
+    });
+    std::thread logger_thread([&] {
+        logger_ok = run_logger<g2>(
+            parley::mp_endpoint<g2, Logger, recording_channel>(
+                h.channel(2)));
+    });
+    const bool client_ok = run_client<g2>(
+        parley::mp_endpoint<g2, Client, recording_channel>(h.channel(0)),
+        ReqKind::put, ByeCode::done);
+    server_thread.join();
+    logger_thread.join();
+    return h.finish(client_ok, server_ok, logger_ok);
+}
+
+}  // namespace
+
+TEST(MpSubtyping, CoercedSessionTrafficMatchesPureV1) {
+    const auto pure = run_pure_g1();
+    ASSERT_TRUE(pure.client_ok);
+    ASSERT_TRUE(pure.server_ok);
+    ASSERT_TRUE(pure.logger_ok);
+
+    const auto coerced = run_coerced();
+    ASSERT_TRUE(coerced.client_ok);
+    ASSERT_TRUE(coerced.server_ok);
+    ASSERT_TRUE(coerced.logger_ok);
+    EXPECT_EQ(coerced.traffic, pure.traffic);
+}
+
+TEST(MpSubtyping, NativeMixedSessionTrafficMatchesPureV1) {
+    const auto pure = run_pure_g1();
+    ASSERT_TRUE(pure.client_ok);
+    ASSERT_TRUE(pure.server_ok);
+    ASSERT_TRUE(pure.logger_ok);
+
+    const auto mixed = run_native_mixed();
+    ASSERT_TRUE(mixed.client_ok);
+    ASSERT_TRUE(mixed.server_ok);
+    ASSERT_TRUE(mixed.logger_ok);
+    EXPECT_EQ(mixed.traffic, pure.traffic);
+}
+
+TEST(MpSubtyping, CoercePreservesAliveFlag) {
+    auto [client, server, logger] = parley::make_mp_session<g2>();
+    parley::mp_endpoint<g2, Client> dead;
+    auto coerced_dead = std::move(dead).coerce<g1>();
+    EXPECT_FALSE(coerced_dead.alive());
+    auto coerced = std::move(server).coerce<g1>();
+    EXPECT_TRUE(coerced.alive());
+    (void)client;
+    (void)logger;
+}
+
+TEST(MpSubtyping, CoerceLocalMidSession) {
+    auto [client, server, logger] = parley::make_mp_session<g1>();
+    auto sent = std::move(client).send_to(Server{}, Auth{3});
+    ASSERT_TRUE(sent.has_value());
+    using next_local = typename decltype(sent)::value_type::local_protocol;
+    auto replaced =
+        std::move(sent).value().template coerce_local<next_local>();
+    EXPECT_TRUE(replaced.alive());
+    (void)server;
+    (void)logger;
 }

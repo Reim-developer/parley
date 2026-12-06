@@ -201,6 +201,43 @@ public:
 
     bool alive() const noexcept { return alive_; }
 
+    // Rewraps this endpoint as global protocol G2 at
+    // session start, moving the channel unchanged.
+    // Requires mp_is_subtype_v<G, G2> and a session-start
+    // endpoint (Local is project_t<G, Role>), as in
+    // mp_endpoint::coerce. The alive flag is preserved.
+    template <class G2>
+    [[nodiscard]] async_mp_endpoint<G2, Role, T, MaxFrame> coerce() && {
+        assert_mp_subtype<G, G2>();
+        static_assert(
+            std::is_same_v<Local, project_t<G, Role>>,
+            "parley: coerce requires a session-start endpoint; "
+            "use coerce_local for mid-session local replacement");
+        async_mp_endpoint<G2, Role, T, MaxFrame> out =
+            async_mp_endpoint<G2, Role, T, MaxFrame>::adopt(
+                std::move(channel_));
+        out.alive_ = alive_;
+        alive_ = false;
+        return out;
+    }
+
+    // Rewraps this endpoint with local protocol NewLocal
+    // under the same global protocol. Requires
+    // lwire_compatible_v<Local, NewLocal>, as in
+    // mp_endpoint::coerce_local. The alive flag is
+    // preserved.
+    template <class NewLocal>
+    [[nodiscard]] async_mp_endpoint<G, Role, T, MaxFrame, NewLocal>
+    coerce_local() && {
+        assert_lwire_compatible<Local, NewLocal>();
+        async_mp_endpoint<G, Role, T, MaxFrame, NewLocal> out =
+            async_mp_endpoint<G, Role, T, MaxFrame, NewLocal>::adopt(
+                std::move(channel_));
+        out.alive_ = alive_;
+        alive_ = false;
+        return out;
+    }
+
     template <class To, class Msg>
     [[nodiscard]] auto co_send_to(To, Msg&& msg,
                                   cancellation_token token = {}) && {

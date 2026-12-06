@@ -34,6 +34,7 @@
 #include <parley/global.hxx>
 #include <parley/loop.hxx>
 #include <parley/local.hxx>
+#include <parley/mp_subtyping.hxx>
 #include <parley/outcome.hxx>
 #include <parley/mp_transport.hxx>
 #include <parley/projection.hxx>
@@ -342,6 +343,53 @@ public:
     }
 
     bool alive() const noexcept { return state_.alive(); }
+
+    // Rewraps this endpoint as global protocol G2 at
+    // session start, moving the channel state unchanged.
+    // Requires mp_is_subtype_v<G, G2> and a session-start
+    // endpoint (Local is project_t<G, Role>); the endpoint
+    // then speaks project_t<G2, Role> exactly. Session-start
+    // coercion needs subtyping only, not wire compatibility:
+    // every selection index on the wire is G2's from the
+    // first byte. The alive flag is preserved: coercing a
+    // consumed endpoint yields a consumed endpoint.
+    // Coercion performs no transport I/O and allocates
+    // nothing. Mid-session local replacement is
+    // coerce_local.
+    template <class G2>
+    [[nodiscard]] mp_endpoint<G2, Role, Transport, MaxFrame> coerce() && {
+        assert_mp_subtype<G, G2>();
+        static_assert(
+            std::is_same_v<Local, project_t<G, Role>>,
+            "parley: coerce requires a session-start endpoint; "
+            "use coerce_local for mid-session local replacement");
+        const bool was_alive = state_.core.alive;
+        mp_endpoint<G2, Role, Transport, MaxFrame> out(std::move(state_));
+        out.state_.core.alive = was_alive;
+        state_.core.alive = false;
+        return out;
+    }
+
+    // Rewraps this endpoint with local protocol NewLocal
+    // under the same global protocol, moving the channel
+    // state unchanged. Requires
+    // lwire_compatible_v<Local, NewLocal>: traffic already
+    // exchanged under Local used Local's selection indices
+    // on every channel, so shared labels must carry the
+    // same indices in NewLocal. The alive flag is
+    // preserved. Coercion performs no transport I/O and
+    // allocates nothing.
+    template <class NewLocal>
+    [[nodiscard]] mp_endpoint<G, Role, Transport, MaxFrame, NewLocal>
+    coerce_local() && {
+        assert_lwire_compatible<Local, NewLocal>();
+        const bool was_alive = state_.core.alive;
+        mp_endpoint<G, Role, Transport, MaxFrame, NewLocal> out(
+            std::move(state_));
+        out.state_.core.alive = was_alive;
+        state_.core.alive = false;
+        return out;
+    }
 
     // Value form: pass a role instance (send_to(Server{}, msg))
     // so the role is deduced; equivalent to send_to<Server>(msg).
