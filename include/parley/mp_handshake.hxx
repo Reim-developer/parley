@@ -246,8 +246,9 @@ constexpr bool accepts_mp_hello(const mp_hello& peer) {
     if (mp_peer_speaks<G, Peer>(peer)) return true;
     if constexpr (!std::is_void_v<global_predecessor_t<G>>) {
         return mp_peer_speaks<global_predecessor_t<G>, Peer>(peer);
+    } else {
+        return false;
     }
-    return false;
 }
 
 template <class G>
