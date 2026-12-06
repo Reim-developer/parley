@@ -147,8 +147,11 @@ Every public name documented in `docs/api.md`:
   or `truncated_frame` when the channel closes.
 - Endpoint consumption semantics: a failed operation
   consumes the endpoint except `error::would_block`
-  from a receive; operations on a consumed endpoint
-  return `error::invalid_state`.
+  from a receive and the sender-side
+  `error::frame_too_large` (payload over `MaxFrame`,
+  rejected before any byte is written); both leave the
+  endpoint alive for a retry. Operations on a consumed
+  endpoint return `error::invalid_state`.
 - Zero steady-state allocation: after warm-up, endpoint
   operations over `memory_transport` perform no heap
   allocation beyond what the message type itself owns.
@@ -214,7 +217,13 @@ subtyping does not reach:
   sides speak and dispatches to that generation's
   endpoint. The negotiated path requires no subtyping
   relation between generations; each generation is
-  spoken in full.
+  spoken in full. Adding an operation to the choosing
+  side (widening a `select`) is a generation change of
+  this kind: the widened protocol is not a subtype of
+  its predecessor, and both sides serve the two
+  generations through negotiated dispatch. Predecessor
+  declarations are per direction: each side declares
+  the predecessor of its own view.
 
 Multiparty evolution follows the same structure, with
 four contract decisions:

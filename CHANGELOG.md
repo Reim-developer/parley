@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.8.0
+
+Validation round: an end-to-end example application,
+real-socket hostile-peer tests, a libFuzzer campaign
+with committed seed corpora, and measured performance
+characterization. The wire format, framing, codec
+encodings, fingerprint encoding, and both hello
+formats are unchanged; a 0.8.0 peer interoperates with
+a 0.7.0 peer.
+
+### Added
+
+- `transport()` accessors on `endpoint`,
+  `mp_endpoint`, `async_endpoint`, and
+  `async_mp_endpoint`, returning the owned transport
+  for transport-level control (socket options,
+  shutdown from another thread, deadlines).
+- Payload tag derivation: when `codec<T>` derives
+  from `struct_codec<T, Fields...>`, `payload_tag<T>`
+  derives from the field types in declaration order.
+  An explicit `payload_tag<T>` specialization takes
+  precedence.
+- `memory_transport::set_blocking(bool)` and
+  `blocking()`: non-blocking receives report
+  `would_block` when no byte is available and the
+  peer is open.
+- `examples/kv_service`: a key-value service over
+  POSIX TCP (authentication, pipelined requests,
+  server-push notifications, negotiated v1/v2
+  generations) with a ctest-registered self-test.
+- Real-socket hostile-peer tests over loopback TCP
+  (POSIX): reset, half-close, trickle, stall,
+  garbage, oversized frames, cancellation, and
+  handshake abuse against the synchronous and
+  asynchronous endpoints.
+- Minimized libFuzzer seed corpora under
+  `fuzz/corpus/` and `fuzz/corpus_handshake/`.
+- `bench/` performance characterization
+  (`PARLEY_BUILD_BENCH`, on by default for top-level
+  builds; ctest runs a smoke invocation) and
+  `docs/performance.md`.
+
+### Changed
+
+- Sender-side `frame_too_large` is non-consuming:
+  a send whose encoded payload exceeds `MaxFrame`
+  returns `frame_too_large` before any byte is
+  written and leaves the endpoint alive, so the send
+  may be retried with a smaller payload. Applies to
+  `send`, `send_to`, `co_send`, and `co_send_to`.
+  A `frame_too_large` reported for a received frame
+  remains consuming. In 0.7.0 the sender-side
+  failure consumed the endpoint.
+- Diagnostics: negotiated-handshake misuse reports
+  the predecessor diagnostic without an
+  endpoint-protocol cascade; `recv` at an offer head
+  reports the head-kind diagnostic without a codec
+  cascade; a loop match missing a handler reports
+  the coverage diagnostic without a loop-shape
+  cascade. Select/offer width subtype diagnostics
+  name negotiated generations as the remedy for
+  protocol evolution.
+- `codec<std::string>::encode_into`,
+  `codec<std::vector<std::uint8_t>>::encode_into`,
+  and little-endian field appends copy with
+  `memcpy`/indexed writes instead of element-wise
+  insertion; encodings are unchanged.
+
+### Fixed
+
+- `sync_wait` data race on cross-thread completion:
+  the task final awaiter published completion before
+  its last promise access, so `sync_wait` could
+  return and destroy the task while the completing
+  thread still read the promise. The final awaiter
+  now captures the continuation and sync state
+  before publishing completion. Found by the
+  real-socket hostile suite under ThreadSanitizer.
+
 ## 0.7.0
 
 Multiparty subtyping, negotiated generations, and

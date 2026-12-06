@@ -492,7 +492,8 @@ state unchanged. Requirements and properties:
 ### Protocol fingerprints
 
 `parley::protocol_fingerprint_v<P>` is a 64-bit FNV-1a
-hash over a canonical structural encoding of `P`:
+hash over a canonical structural encoding of `P` (trait
+form: `parley::protocol_fingerprint<P>`):
 
 | Protocol | Encoding |
 |---|---|
@@ -630,6 +631,14 @@ error; use `handshake<P>`). The result is
   generation, and returns the visitor's result. The
   visitor must return the same type for both
   generations.
+
+Member types: `current_endpoint` and
+`predecessor_endpoint` name the two endpoint types;
+`protocol` is `P`, `predecessor_protocol` is
+`predecessor_t<P>`, and `transport_type` is the
+transport. The multiparty and async negotiated
+endpoints carry the same member names (with
+`global_protocol` for the global protocol type).
 
 The negotiated path imposes no subtyping relation
 between `P` and its predecessor: each generation is
@@ -783,6 +792,9 @@ struct parley::codec<Auth>
 assignable from its decoded type. When every field codec
 is fixed-size, the struct codec is fixed-size. Field order
 is part of the encoding; see `docs/stability.md`.
+`struct_codec::parley_field_types` is a
+`std::tuple` of the field types in declaration order;
+the payload-tag derivation reads it.
 
 ### Built-in codecs
 
@@ -821,7 +833,8 @@ roles, projected to a local protocol per role.
 
 ### Global protocols
 
-`global<roles<R...>, Body>`:
+`global<roles<R...>, Body>` (member type
+`global::roles_list` is the `roles<R...>` list):
 
 | Combinator | Meaning |
 |---|---|
@@ -1032,12 +1045,14 @@ change the session's global protocol.
 
 ### Multiparty fingerprints and handshake
 
-`parley::local_fingerprint_v<L, Roles>` is a 64-bit
+`parley::local_fingerprint_v<L, Roles>` (trait form
+`parley::local_fingerprint<L, Roles>`) is a 64-bit
 FNV-1a hash over a canonical structural encoding of a
 local protocol (head kind, peer role index, payload
 tag, recipients bitmask for selections, de Bruijn
 indices for recursion variables; branch order is
-significant). `parley::global_fingerprint_v<G>` mixes
+significant). `parley::global_fingerprint_v<G>` (trait
+form `parley::global_fingerprint<G>`) mixes
 the role count and every role's local fingerprint in
 roles-list order. Role identity is positional: role
 names and recursion label names do not contribute, so

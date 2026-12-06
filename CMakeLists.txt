@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(parley
-    VERSION 0.7.0
+    VERSION 0.8.0
     DESCRIPTION "Session types for C++: protocols as types, checked at compile time"
     LANGUAGES CXX)
 
@@ -71,6 +71,10 @@ endif()
 
 if(PARLEY_BUILD_EXAMPLES)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/parley_examples.cmake)
+endif()
+
+if(PARLEY_BUILD_BENCH)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/parley_bench.cmake)
 endif()
 
 if(PARLEY_INSTALL)
