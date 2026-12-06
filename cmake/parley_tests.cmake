@@ -118,6 +118,30 @@ if(PARLEY_BUILD_SIM_TESTS)
     gtest_discover_tests(parley_sim_tests)
 endif()
 
+# Compile-time budget tests: representative TUs must
+# compile within pinned wall-time budgets (see
+# tests/compile_budget/run_budget.cmake for the
+# methodology and measured values).
+if(PARLEY_COMPILE_BUDGET)
+    function(parley_compile_budget_test name source budget)
+        add_test(NAME compile_budget_${name}
+            COMMAND ${CMAKE_COMMAND}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_budget/${source}
+                -DCOMPILER=${CMAKE_CXX_COMPILER}
+                -DCOMPILER_ID=${CMAKE_CXX_COMPILER_ID}
+                -DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include
+                -DBUDGET_SECONDS=${budget}
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/compile_budget_${name}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_budget/run_budget.cmake)
+        file(MAKE_DIRECTORY
+            ${CMAKE_CURRENT_BINARY_DIR}/compile_budget_${name})
+    endfunction()
+    parley_compile_budget_test(binary_protocol binary_protocol.cxx 6)
+    parley_compile_budget_test(mp_projection mp_projection.cxx 6)
+    parley_compile_budget_test(async_chain async_chain.cxx 8)
+    parley_compile_budget_test(subtyping subtyping.cxx 5)
+endif()
+
 # Compile-fail tests: each source must fail to compile,
 # and the diagnostic must contain the expected substring.
 # The harness compiles the source with the project
