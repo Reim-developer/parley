@@ -176,7 +176,7 @@ void encode_field(const T& value, std::vector<std::uint8_t>& out) {
 inline bool read_field(const std::uint8_t* data, std::size_t size,
                        std::size_t& pos, const std::uint8_t*& field,
                        std::size_t& field_size) {
-    if (size - pos < 4) return false;
+    if (pos > size || size - pos < 4) return false;
     const std::uint32_t length =
         static_cast<std::uint32_t>(read_le(data + pos, 4));
     pos += 4;
@@ -488,6 +488,7 @@ struct codec<std::string> {
     }
     static result<std::string> decode(const std::uint8_t* data,
                                       std::size_t size) {
+        if (size == 0) return std::string{};
         return std::string(reinterpret_cast<const char*>(data), size);
     }
 };
@@ -504,6 +505,7 @@ struct codec<std::vector<std::uint8_t>> {
     }
     static result<std::vector<std::uint8_t>> decode(
         const std::uint8_t* data, std::size_t size) {
+        if (size == 0) return std::vector<std::uint8_t>{};
         return std::vector<std::uint8_t>(data, data + size);
     }
 };
@@ -534,19 +536,37 @@ struct codec<std::vector<T>> {
         if (size < 4) return error::decode_failed;
         const std::uint32_t count =
             static_cast<std::uint32_t>(detail::read_le(data, 4));
-        // Every field carries at least its 4-byte prefix.
-        if (count > (size - 4) / 4) return error::decode_failed;
+        // Every field carries its 4-byte prefix plus its
+        // payload; for a fixed-size element codec the
+        // payload length is known, so the count is
+        // bounded by the full field size. The bound runs
+        // before any allocation sized by the count, so a
+        // hostile count cannot amplify a small payload
+        // into a huge reservation.
+        const std::size_t field_min =
+            detail::codec_is_fixed_v<T>
+                ? 4 + detail::codec_fixed_size_v<T>
+                : 4;
+        if (count > (size - 4) / field_min) return error::decode_failed;
         std::vector<T> value;
-        value.reserve(count);
-        std::size_t pos = 4;
-        for (std::uint32_t i = 0; i < count; ++i) {
-            T element{};
-            if (!detail::decode_field_into(data, size, pos, element)) {
-                return error::decode_failed;
+        try {
+            value.reserve(count);
+            std::size_t pos = 4;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                T element{};
+                if (!detail::decode_field_into(data, size, pos, element)) {
+                    return error::decode_failed;
+                }
+                value.push_back(std::move(element));
             }
-            value.push_back(std::move(element));
+            if (pos != size) return error::decode_failed;
+        } catch (const std::bad_alloc&) {
+            // The decoded value cannot be represented in
+            // available memory; the payload is rejected
+            // as undecodable rather than propagating the
+            // allocation failure to the caller.
+            return error::decode_failed;
         }
-        if (pos != size) return error::decode_failed;
         return value;
     }
 };
