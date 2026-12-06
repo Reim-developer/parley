@@ -56,11 +56,11 @@ static_assert(parley::is_subtype_v<recv_u32, recv_kind>,
 }  // namespace
 
 TEST(Regression016, EnumReceiverAcceptsUnderlyingValues) {
-    auto [sender_t, receiver_t] = parley::make_memory_pair();
+    auto pair = parley::make_memory_pair();
     bool receiver_ok = false;
     std::thread receiver([&] {
         parley::endpoint<recv_kind, parley::memory_transport> ep(
-            std::move(receiver_t));
+            std::move(pair.second));
         auto got = std::move(ep).recv();
         receiver_ok =
             got.has_value() &&
@@ -68,7 +68,7 @@ TEST(Regression016, EnumReceiverAcceptsUnderlyingValues) {
     });
     parley::endpoint<parley::send<std::uint32_t, parley::end>,
                      parley::memory_transport>
-        ep(std::move(sender_t));
+        ep(std::move(pair.first));
     auto sent = std::move(ep).send(std::uint32_t{99});
     receiver.join();
     EXPECT_TRUE(sent.has_value());
