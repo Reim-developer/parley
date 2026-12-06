@@ -533,12 +533,18 @@ constexpr void assert_lsubtype() {
         R::kind != lsubtype_fail_kind::select_width_mismatch,
         "parley: local protocol is not a subtype: a select "
         "branch label is not offered by the supertype "
-        "(select may only narrow)");
+        "(select may only narrow); changing branch width "
+        "at an observed choice point is a generation "
+        "change: serve both generations with "
+        "mp_negotiated_handshake");
     static_assert(
         R::kind != lsubtype_fail_kind::offer_width_mismatch,
         "parley: local protocol is not a subtype: an offer "
         "branch required by the supertype is missing "
-        "(offer may only widen)");
+        "(offer may only widen); changing branch width "
+        "at an observed choice point is a generation "
+        "change: serve both generations with "
+        "mp_negotiated_handshake");
     static_assert(
         R::kind != lsubtype_fail_kind::recipients_mismatch,
         "parley: local protocol is not a subtype: the "

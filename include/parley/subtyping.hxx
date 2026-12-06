@@ -482,11 +482,17 @@ constexpr void assert_subtype() {
     static_assert(
         R::kind != subtype_fail_kind::select_extra_label,
         "parley: protocol is not a subtype: a select branch label "
-        "is not offered by the supertype (select may only narrow)");
+        "is not offered by the supertype (select may only narrow); "
+        "adding a branch to the choosing side is a generation "
+        "change: serve both generations with "
+        "negotiated_handshake");
     static_assert(
         R::kind != subtype_fail_kind::offer_missing_label,
         "parley: protocol is not a subtype: an offer branch "
-        "required by the supertype is missing (offer may only widen)");
+        "required by the supertype is missing (offer may only "
+        "widen); removing a branch from the offering side is a "
+        "generation change: serve both generations with "
+        "negotiated_handshake");
     static_assert(
         R::kind != subtype_fail_kind::depth_exceeded,
         "parley: subtype check exceeded its depth budget; the "
