@@ -56,23 +56,37 @@ auto loop(EP&& ep, Body&& body) {
     std::decay_t<EP> current = std::move(ep);
     while (true) {
         auto r = body(std::move(current));
-        using outcome = typename std::decay_t<decltype(r)>::value_type;
+        using outcome_of =
+            detail::loop_outcome_of<std::decay_t<decltype(r)>,
+                                    std::decay_t<EP>>;
+        static_assert(
+            outcome_of::shaped,
+            "parley: loop body and loop match handlers must "
+            "return again(...), done(...), an error, or "
+            "result<loop_outcome<EP, R>>");
+        using outcome = typename outcome_of::type;
         using R = typename outcome::result_type;
         static_assert(
             std::is_same_v<typename outcome::endpoint_type,
                            std::decay_t<EP>>,
             "parley: loop body must return loop_outcome<EP, R> with EP "
             "the endpoint type passed to loop()");
-        if (!r) return result<R>(r.error_info());
-        outcome o = std::move(r).value();
-        if (o.is_done()) {
-            if constexpr (std::is_void_v<R>) {
-                return result<R>{};
-            } else {
-                return result<R>(std::move(o).value());
+        if constexpr (!outcome_of::shaped ||
+                      !std::is_same_v<typename outcome::endpoint_type,
+                                      std::decay_t<EP>>) {
+            return result<R>{error::invalid_state};
+        } else {
+            if (!r) return result<R>(r.error_info());
+            outcome o = std::move(r).value();
+            if (o.is_done()) {
+                if constexpr (std::is_void_v<R>) {
+                    return result<R>{};
+                } else {
+                    return result<R>(std::move(o).value());
+                }
             }
+            current = std::move(o).endpoint();
         }
-        current = std::move(o).endpoint();
     }
 }
 

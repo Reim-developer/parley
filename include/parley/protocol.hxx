@@ -422,6 +422,18 @@ template <class P>
 inline constexpr bool head_is_action_v =
     head_is_action<head_t<P>>::value;
 
+// True when the unfolded head is a bare branch, which
+// is only meaningful inside select/offer.
+template <class H>
+struct head_is_branch : std::false_type {};
+
+template <class L, class C>
+struct head_is_branch<branch<L, C>> : std::true_type {};
+
+template <class P>
+inline constexpr bool head_is_branch_v =
+    head_is_branch<head_t<P>>::value;
+
 // Message type of a send/recv head; monostate for other heads
 // so that diagnostics static_asserts can fire in order.
 template <class H>

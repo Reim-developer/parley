@@ -136,8 +136,7 @@ struct async_mp_match_return<Visitor, loffer<From, B...>, G, Role, T,
 
 template <class G, class Role, class T, std::size_t MaxFrame, class Local>
 class async_mp_endpoint {
-    static_assert(!detail::is_local_protocol_v<Local> ||
-                      detail::lhead_is_action_v<Local>,
+    static_assert(!detail::lhead_is_branch_v<Local>,
                   "parley: invalid local protocol: lbranch<...> "
                   "may only appear inside lselect/loffer");
     static_assert(detail::lchoices_nonempty_v<Local>,

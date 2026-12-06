@@ -407,8 +407,7 @@ PARLEY_DETAIL_NOINLINE result<std::uint32_t> core_recv_index(endpoint_state<Tran
 
 template <class P, class Transport, std::size_t MaxFrame>
 class endpoint {
-    static_assert(!detail::is_protocol_v<P> ||
-                      detail::head_is_action_v<P>,
+    static_assert(!detail::head_is_branch_v<P>,
                   "parley: invalid protocol: branch<...> may only "
                   "appear inside select/offer");
     static_assert(detail::choices_nonempty_v<P>,

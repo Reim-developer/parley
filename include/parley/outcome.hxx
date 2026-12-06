@@ -94,6 +94,22 @@ namespace detail {
 template <class T>
 struct loop_always_false : std::false_type {};
 
+// The loop_outcome type named by a result<loop_outcome>
+// return, or a dummy outcome for any other return type
+// so the shape diagnostic is the error reported instead
+// of a member-access failure.
+template <class Raw, class EP>
+struct loop_outcome_of {
+    using type = loop_outcome<EP, void>;
+    static constexpr bool shaped = false;
+};
+
+template <class E, class R, class EP>
+struct loop_outcome_of<result<loop_outcome<E, R>>, EP> {
+    using type = loop_outcome<E, R>;
+    static constexpr bool shaped = true;
+};
+
 // True for flow_step<...> (specialized in flow.hxx).
 template <class T>
 struct is_flow_step : std::false_type {};

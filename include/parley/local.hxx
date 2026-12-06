@@ -387,6 +387,18 @@ template <class P>
 inline constexpr bool lhead_is_action_v =
     lhead_is_action<lhead_t<P>>::value;
 
+// True when the unfolded head is a bare lbranch,
+// which is only meaningful inside lselect/loffer.
+template <class H>
+struct lhead_is_branch : std::false_type {};
+
+template <class L, class C>
+struct lhead_is_branch<lbranch<L, C>> : std::true_type {};
+
+template <class P>
+inline constexpr bool lhead_is_branch_v =
+    lhead_is_branch<lhead_t<P>>::value;
+
 // Peer role of a send/recv/offer head; void otherwise.
 template <class H>
 struct lhead_role {

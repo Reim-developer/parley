@@ -202,6 +202,11 @@ inline constexpr bool is_co_mp_flow_chain_v =
 
 template <class U>
 struct co_flow_cont_ep {
+    static_assert(
+        result_value<awaited_t<U>>::is_result,
+        "parley: co_flow recv_then continuation must return "
+        "result<endpoint>, task<result<endpoint>>, or a "
+        "co_flow chain");
     using type = typename result_value<awaited_t<U>>::type;
 };
 
@@ -212,6 +217,11 @@ struct co_flow_cont_ep<co_flow_chain<EP, Steps, OrigEP>> {
 
 template <class U>
 struct co_mp_flow_cont_ep {
+    static_assert(
+        result_value<awaited_t<U>>::is_result,
+        "parley: co_mp_flow recv_then continuation must "
+        "return result<endpoint>, task<result<endpoint>>, "
+        "or a co_mp_flow chain");
     using type = typename result_value<awaited_t<U>>::type;
 };
 

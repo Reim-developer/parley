@@ -85,8 +85,7 @@ struct async_make_offered<offer<B...>, T, MaxFrame> {
 // endpoint yields error::invalid_state.
 template <class P, class T, std::size_t MaxFrame>
 class async_endpoint {
-    static_assert(!detail::is_protocol_v<P> ||
-                      detail::head_is_action_v<P>,
+    static_assert(!detail::head_is_branch_v<P>,
                   "parley: invalid protocol: branch<...> may only "
                   "appear inside select/offer");
     static_assert(detail::choices_nonempty_v<P>,

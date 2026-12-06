@@ -406,7 +406,11 @@ template <class P, class Q, class Assumed, bool Wire>
 struct subtype_impl {
     static constexpr bool assumed =
         list_contains<subtype_pair<P, Q>, Assumed>::value;
-    static constexpr bool too_deep = list_size<Assumed>::value > 512;
+    // The budget bounds assumed state pairs. It sits
+    // below typical compiler template-depth limits so
+    // an over-deep check reports this diagnostic
+    // instead of a compiler instantiation-depth error.
+    static constexpr bool too_deep = list_size<Assumed>::value > 128;
     using type =
         typename subtype_step<assumed, too_deep, P, Q, Assumed, Wire>::type;
 };
