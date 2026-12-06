@@ -79,16 +79,24 @@ struct task_final_awaiter {
     std::coroutine_handle<> await_suspend(
         std::coroutine_handle<Promise> h) noexcept {
         auto& promise = h.promise();
-        if (promise.sync) {
+        // Capture everything needed from the promise
+        // before publishing completion: once done is
+        // set, the waiting thread may destroy the task
+        // (and this frame) while this thread is still
+        // returning, so no promise member may be read
+        // after the publication.
+        const std::coroutine_handle<> continuation =
+            promise.continuation;
+        const std::shared_ptr<task_sync_state> sync = promise.sync;
+        if (sync) {
             {
-                std::lock_guard<std::mutex> lock(promise.sync->mutex);
-                promise.sync->done = true;
+                std::lock_guard<std::mutex> lock(sync->mutex);
+                sync->done = true;
             }
-            promise.sync->finished.store(true,
-                                         std::memory_order_release);
-            promise.sync->cv.notify_all();
+            sync->finished.store(true, std::memory_order_release);
+            sync->cv.notify_all();
         }
-        if (promise.continuation) return promise.continuation;
+        if (continuation) return continuation;
         return std::noop_coroutine();
     }
 
