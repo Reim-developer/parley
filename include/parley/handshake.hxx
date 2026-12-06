@@ -353,19 +353,20 @@ template <class P, class Transport,
 class negotiated_endpoint {
     using pred = predecessor_t<P>;
 
-    static_assert(is_protocol_v<P>,
+    static_assert(detail::is_protocol_v<P>,
                   "parley: negotiated_endpoint<P> requires a "
                   "protocol type");
-    static_assert(!is_protocol_v<P> || vars_bound_v<P>,
+    static_assert(!detail::is_protocol_v<P> || detail::vars_bound_v<P>,
                   "parley: protocol has an unbound var; every var<L> "
                   "must appear inside a rec<L, ...>");
-    static_assert(!is_protocol_v<P> || !std::is_void_v<pred>,
+    static_assert(!detail::is_protocol_v<P> || !std::is_void_v<pred>,
                   "parley: negotiated_endpoint requires a "
                   "predecessor declaration; use handshake for "
                   "single-generation sessions");
 
-    static constexpr bool usable =
-        is_protocol_v<P> && vars_bound_v<P> && !std::is_void_v<pred>;
+    static constexpr bool usable = detail::is_protocol_v<P> &&
+                                   detail::vars_bound_v<P> &&
+                                   !std::is_void_v<pred>;
 
 public:
     using protocol = P;
