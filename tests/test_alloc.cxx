@@ -73,6 +73,9 @@ struct Loop {};
 template <>
 struct parley::codec<M> : parley::struct_codec<M, &M::n> {};
 
+template <>
+struct parley::payload_tag<M> : parley::field_tags<std::uint32_t> {};
+
 namespace {
 
 using fixed_proto =
@@ -302,4 +305,73 @@ TEST(Alloc, CoerceAllocatesNothing) {
     EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
 #endif
     EXPECT_TRUE(coerced.alive());
+}
+
+namespace {
+
+template <class P>
+using hs_endpoint =
+    parley::endpoint<P, parley::memory_transport>;
+
+}  // namespace
+
+TEST(Alloc, HandshakeSteadyStateAllocatesNothing) {
+    auto transports = parley::make_memory_pair();
+    parley::result<hs_endpoint<fixed_proto>> left{
+        parley::error::invalid_state};
+    parley::result<hs_endpoint<parley::dual_t<fixed_proto>>> right{
+        parley::error::invalid_state};
+    std::thread t_left([&] {
+        left = parley::handshake<fixed_proto>(
+            std::move(transports.first));
+    });
+    std::thread t_right([&] {
+        right = parley::handshake<parley::dual_t<fixed_proto>>(
+            std::move(transports.second));
+    });
+    t_left.join();
+    t_right.join();
+    ASSERT_TRUE(left);
+    ASSERT_TRUE(right);
+    auto a = std::move(left).value();
+    auto b = std::move(right).value();
+    // Warm the endpoint buffers, then measure: a
+    // handshaked session has the same zero-allocation
+    // steady state as a plain session.
+    ASSERT_TRUE(round_trips(std::move(a), std::move(b), 10, M{1},
+                            M{2}));
+    auto transports2 = parley::make_memory_pair();
+    parley::result<hs_endpoint<fixed_proto>> left2{
+        parley::error::invalid_state};
+    parley::result<hs_endpoint<parley::dual_t<fixed_proto>>> right2{
+        parley::error::invalid_state};
+    std::thread t_left2([&] {
+        left2 = parley::handshake<fixed_proto>(
+            std::move(transports2.first));
+    });
+    std::thread t_right2([&] {
+        right2 = parley::handshake<parley::dual_t<fixed_proto>>(
+            std::move(transports2.second));
+    });
+    t_left2.join();
+    t_right2.join();
+    ASSERT_TRUE(left2);
+    ASSERT_TRUE(right2);
+    auto c = std::move(left2).value();
+    auto d = std::move(right2).value();
+    {
+        auto c1 = std::move(c).send(M{1});
+        auto d1 = std::move(d).recv();
+        auto d2 = std::move(d1).value().next.send(M{2});
+        auto c2 = std::move(c1).value().recv();
+        c = std::move(c2).value().next;
+        d = std::move(d2).value();
+        ASSERT_TRUE(c2.has_value());
+    }
+    g_allocs.store(0, std::memory_order_relaxed);
+    ASSERT_TRUE(round_trips(std::move(c), std::move(d), 1000, M{1},
+                            M{2}));
+#if PARLEY_TEST_ALLOC_COUNTING
+    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#endif
 }
