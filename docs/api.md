@@ -562,9 +562,14 @@ duality. Branch order is part of the wire format; see
 
 `memory_transport` is a thread-safe in-memory byte queue
 pair for tests and examples; `make_memory_pair()` creates
-the two ends. It never reports `would_block`. Destroying
-or closing one end makes the peer's reads return
-peer-closed once its queue drains.
+the two ends. Receives block by default;
+`set_blocking(false)` makes `recv_bytes` report
+`would_block` when no byte is available and the peer is
+still open, so one thread can poll both ends (frame
+assembly resumes across `would_block` returns, as with
+any non-blocking transport). Destroying or closing one
+end makes the peer's reads return peer-closed once its
+queue drains.
 
 ## Codecs
 
@@ -592,6 +597,15 @@ A codec may additionally provide:
 input, must never read past `size`, and must reject
 trailing bytes. Sending or receiving a type with no codec
 is a compile-time error.
+
+A `codec<T>` specialization must be declared before the
+first use of `T` in a protocol operation in the
+translation unit, as with any explicit specialization:
+declare message types and their codecs before the
+protocol aliases and endpoint operations that use them.
+A specialization declared after its first use is
+ill-formed; some compilers accept it silently and others
+reject it with the primary template's diagnostic.
 
 ### Field framing and struct_codec
 

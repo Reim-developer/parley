@@ -364,4 +364,66 @@ TEST(Endpoint, EndEndpointHasNoOperations) {
     // Dropping end endpoints closes the transports cleanly.
 }
 
+TEST(Endpoint, NonBlockingMemoryTransportPolls) {
+    auto transports = parley::make_memory_pair();
+    transports.first.set_blocking(false);
+    transports.second.set_blocking(false);
+    EXPECT_FALSE(transports.first.blocking());
+    parley::endpoint<parley::send<std::uint32_t>,
+                     parley::memory_transport>
+        a(std::move(transports.first));
+    parley::endpoint<parley::recv<std::uint32_t>,
+                     parley::memory_transport>
+        b(std::move(transports.second));
+
+    // No bytes yet: recv reports would_block and the
+    // endpoint stays alive for a retry.
+    auto early = std::move(b).recv();
+    ASSERT_FALSE(early);
+    EXPECT_EQ(early.error(), parley::error::would_block);
+    EXPECT_TRUE(b.alive());
+
+    auto sent = std::move(a).send(std::uint32_t{42});
+    ASSERT_TRUE(sent);
+    auto got = std::move(b).recv();
+    ASSERT_TRUE(got);
+    EXPECT_EQ(got.value().msg, 42u);
+}
+
+TEST(Endpoint, NonBlockingMemoryTransportResumesMidFrame) {
+    auto transports = parley::make_memory_pair();
+    transports.second.set_blocking(false);
+    parley::endpoint<parley::recv<std::uint32_t>,
+                     parley::memory_transport>
+        b(std::move(transports.second));
+
+    // Frame for uint32 7: 4-byte length (4) + LE payload.
+    // Deliver it in two pieces; the first recv must
+    // report would_block mid-frame and the retry must
+    // resume assembly where it stopped.
+    const std::uint8_t part1[] = {4, 0, 0, 0, 7};
+    ASSERT_TRUE(transports.first.send_bytes(part1, sizeof(part1)));
+    auto early = std::move(b).recv();
+    ASSERT_FALSE(early);
+    EXPECT_EQ(early.error(), parley::error::would_block);
+    EXPECT_TRUE(b.alive());
+
+    const std::uint8_t part2[] = {0, 0, 0};
+    ASSERT_TRUE(transports.first.send_bytes(part2, sizeof(part2)));
+    auto got = std::move(b).recv();
+    ASSERT_TRUE(got);
+    EXPECT_EQ(got.value().msg, 7u);
+}
+
+TEST(Endpoint, NonBlockingMemoryTransportReportsClosed) {
+    auto transports = parley::make_memory_pair();
+    transports.second.set_blocking(false);
+    std::uint8_t buf[4];
+    auto outcome = transports.second.recv_bytes(buf, sizeof(buf));
+    EXPECT_EQ(outcome.status, parley::recv_status::would_block);
+    transports.first.close();
+    outcome = transports.second.recv_bytes(buf, sizeof(buf));
+    EXPECT_EQ(outcome.status, parley::recv_status::closed);
+}
+
 }  // namespace
