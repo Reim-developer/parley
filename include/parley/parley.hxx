@@ -27,6 +27,7 @@
 #include <parley/mp_endpoint.hxx>
 #include <parley/mp_subtyping.hxx>
 #include <parley/mp_fingerprint.hxx>
+#include <parley/mp_handshake.hxx>
 #include <parley/mp_transport.hxx>
 #include <parley/projection.hxx>
 #include <parley/version.hxx>

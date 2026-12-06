@@ -37,6 +37,7 @@ add_executable(parley_tests
     tests/test_property.cxx
     tests/test_subtyping.cxx
     tests/test_mp_subtyping.cxx
+    tests/test_mp_handshake.cxx
     tests/test_handshake.cxx
     tests/test_hostile.cxx
 )
@@ -66,6 +67,7 @@ if(MSVC)
     # codegen for it, as for the multiparty flow TU.
     set_source_files_properties(
         tests/test_subtyping.cxx tests/test_mp_subtyping.cxx
+        tests/test_mp_handshake.cxx
         tests/test_handshake.cxx
         tests/test_async_handshake.cxx tests/test_hostile.cxx
         PROPERTIES COMPILE_OPTIONS "/cgthreads1")
@@ -314,6 +316,15 @@ parley_compile_fail_test(mp_coerce_mid_session
 parley_compile_fail_test(mp_coerce_local_reorder
     mp_coerce_local_reorder.cxx
     "parley: local protocols are subtypes but not wire-compatible")
+parley_compile_fail_test(mp_handshake_width_predecessor
+    mp_handshake_width_predecessor.cxx
+    "parley: multiparty protocols are not subtypes: the interaction mapping differs")
+parley_compile_fail_test(mp_negotiated_no_predecessor
+    mp_negotiated_no_predecessor.cxx
+    "parley: mp_negotiated_endpoint requires a global_predecessor declaration")
+parley_compile_fail_test(mp_handshake_invalid
+    mp_handshake_invalid.cxx
+    "parley: mp_handshake<G, Role> requires a projectable global protocol")
 
 parley_compile_fail_test(send_at_select_head
     send_at_select_head.cxx "parley: protocol expects select here, not send")

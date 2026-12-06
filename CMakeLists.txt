@@ -43,6 +43,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.23)
             include/parley/mp_endpoint.hxx
             include/parley/mp_subtyping.hxx
             include/parley/mp_fingerprint.hxx
+            include/parley/mp_handshake.hxx
             include/parley/mp_transport.hxx
             include/parley/outcome.hxx
             include/parley/parley.hxx

@@ -82,6 +82,11 @@
 
 namespace parley {
 
+// The generation a negotiated handshake settled on:
+// the current protocol, or its declared predecessor
+// spoken in full.
+enum class negotiated_generation { current, predecessor };
+
 template <class P>
 struct protocol_version : std::integral_constant<std::uint16_t, 1> {};
 
