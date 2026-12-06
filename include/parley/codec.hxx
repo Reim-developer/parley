@@ -765,6 +765,12 @@ struct struct_codec
                detail::member_type_t<decltype(Fields)>> &&
            ...),
           Fields...> {
+    // Field types in declaration order; fingerprint.hxx
+    // derives the payload tag from this list when no
+    // explicit payload_tag<T> specialization exists.
+    using parley_field_types =
+        std::tuple<detail::member_type_t<decltype(Fields)>...>;
+
     static void encode_into(const T& value,
                             std::vector<std::uint8_t>& out) {
         (detail::encode_field(value.*Fields, out), ...);

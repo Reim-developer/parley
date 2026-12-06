@@ -210,6 +210,63 @@ std::array<std::uint8_t, 22> make_hello(std::uint64_t fingerprint,
 
 }  // namespace
 
+struct AutoTagged {
+    std::uint32_t n = 0;
+    std::string name;
+};
+
+struct OverrideTagged {
+    std::uint32_t n = 0;
+};
+
+template <>
+struct parley::codec<AutoTagged>
+    : parley::struct_codec<AutoTagged, &AutoTagged::n, &AutoTagged::name> {
+};
+
+template <>
+struct parley::codec<OverrideTagged>
+    : parley::struct_codec<OverrideTagged, &OverrideTagged::n> {};
+
+template <>
+struct parley::payload_tag<OverrideTagged>
+    : std::integral_constant<std::uint64_t, 0xabcdef> {};
+
+TEST(Handshake, StructCodecDerivesPayloadTag) {
+    // No payload_tag<AutoTagged> specialization exists:
+    // the tag derives from the struct_codec field list
+    // and equals the manual field_tags derivation.
+    EXPECT_EQ(parley::payload_tag_v<AutoTagged>,
+              (parley::field_tags<std::uint32_t, std::string>::value));
+    // An explicit specialization takes precedence over
+    // the derivation.
+    EXPECT_EQ(parley::payload_tag_v<OverrideTagged>, 0xabcdefu);
+
+    using proto = parley::send<AutoTagged, parley::recv<AutoTagged>>;
+    auto transports = parley::make_memory_pair();
+    bool server_ok = false;
+    std::thread server([&] {
+        auto ep = parley::handshake<parley::dual_t<proto>>(
+            std::move(transports.first));
+        if (!ep) return;
+        auto got = std::move(ep).value().recv();
+        if (!got) return;
+        server_ok = got.value().msg.n == 7;
+        auto sent = std::move(got.value().next).send(
+            AutoTagged{got.value().msg.n + 1, "ok"});
+        server_ok = server_ok && sent.has_value();
+    });
+    auto ep = parley::handshake<proto>(std::move(transports.second));
+    ASSERT_TRUE(ep.has_value()) << parley::to_string(ep.error());
+    auto sent = std::move(ep).value().send(AutoTagged{7, "hi"});
+    ASSERT_TRUE(sent.has_value());
+    auto got = std::move(sent).value().recv();
+    ASSERT_TRUE(got.has_value());
+    EXPECT_EQ(got.value().msg.n, 8u);
+    server.join();
+    EXPECT_TRUE(server_ok);
+}
+
 TEST(Handshake, ExactMatchRunsSession) {
     auto transports = parley::make_memory_pair();
     auto server_t = std::move(transports.first);

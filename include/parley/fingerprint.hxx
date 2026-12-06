@@ -66,6 +66,7 @@
 #include <utility>
 #include <vector>
 
+#include <parley/codec.hxx>
 #include <parley/protocol.hxx>
 
 namespace parley {
@@ -137,8 +138,9 @@ struct payload_tag {
     static_assert(
         detail::always_false<T>::value,
         "parley: no payload_tag for this payload type; "
-        "specialize parley::payload_tag<T> (field_tags<...> "
-        "derives one from struct fields)");
+        "specialize parley::payload_tag<T>, or derive "
+        "codec<T> from parley::struct_codec to derive "
+        "the tag from the field types");
 };
 
 template <class T>
@@ -213,7 +215,39 @@ struct fields_tag<H, Rest...>
                              tag_mix(fields_tag<Rest...>::value,
                                      payload_tag<H>::value)> {};
 
+// Payload tag derived from a struct_codec field list:
+// when codec<T> derives from struct_codec<T, Fields...>
+// and no explicit payload_tag<T> specialization exists,
+// the tag is the fields_tag of the field types, in
+// declaration order. An explicit specialization always
+// takes precedence.
+template <class List>
+struct fields_tag_of;
+
+template <class... Fs>
+struct fields_tag_of<std::tuple<Fs...>> : fields_tag<Fs...> {};
+
+template <class T, class = void>
+struct struct_payload_tag : std::false_type {
+    static constexpr bool derived = false;
+};
+
+template <class T>
+struct struct_payload_tag<
+    T, std::void_t<typename codec<T>::parley_field_types>>
+    : std::true_type {
+    static constexpr bool derived = true;
+    static constexpr std::uint64_t value =
+        fields_tag_of<typename codec<T>::parley_field_types>::value;
+};
+
 }  // namespace detail
+
+template <class T>
+struct payload_tag<
+    T, std::enable_if_t<detail::struct_payload_tag<T>::derived>>
+    : std::integral_constant<std::uint64_t,
+                             detail::struct_payload_tag<T>::value> {};
 
 template <class... Ts>
 struct payload_tag<std::tuple<Ts...>>
