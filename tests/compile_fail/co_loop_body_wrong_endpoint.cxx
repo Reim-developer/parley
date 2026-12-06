@@ -20,7 +20,7 @@ parley::task<void> run(ep_t ep) {
 
 int main() {
     auto [a, b] = parley::async_memory_pair<proto>();
-    (void)b;
-    parley::sync_wait(run(std::move(a)));
+    (void)a;
+    parley::sync_wait(run(std::move(b)));
     return 0;
 }
