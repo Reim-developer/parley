@@ -3,10 +3,10 @@
 // parley version. The macros follow the library's semantic
 // version; PARLEY_VERSION is the same version as a string.
 
-#define PARLEY_VERSION_MAJOR 0
-#define PARLEY_VERSION_MINOR 9
+#define PARLEY_VERSION_MAJOR 1
+#define PARLEY_VERSION_MINOR 0
 #define PARLEY_VERSION_PATCH 0
-#define PARLEY_VERSION "0.9.0"
+#define PARLEY_VERSION "1.0.0"
 
 namespace parley {
 

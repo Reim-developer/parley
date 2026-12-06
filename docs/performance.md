@@ -1,7 +1,7 @@
 # Performance
 
 This document substantiates the load-bearing
-performance claims of parley 0.9.0 with measurements
+performance claims of parley 1.0.0 with measurements
 from the programs under `bench/`. Each claim section
 states the measured figures, the version and commit
 measured, the machine and compiler, and the command
@@ -41,7 +41,8 @@ when a case regresses beyond the noise threshold
 increase.
 
 The figures below are medians of 7 repetitions
-measured at commit `4c7e9db` (the 0.9.0 code base)
+measured at commit `4c7e9db` (the 0.9.0 code base,
+which 1.0.0 freezes without code changes)
 with GCC 13.3.0, Release (`-O3 -DNDEBUG`), on an AMD
 EPYC 9D25 shared virtual machine (4 hardware threads
 visible, Linux 7.0.0-44-generic). One ping-pong
