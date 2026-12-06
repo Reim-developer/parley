@@ -121,6 +121,27 @@ inline std::uint32_t context_u32(std::size_t v) noexcept {
 template <class T>
 struct dependent_false : std::false_type {};
 
+// Builds a failed Next result from an error of type E.
+// When E is parley::error the full error_info record
+// propagates; for a custom error type the error value
+// itself propagates and Next must carry the same E.
+template <class Next, class E>
+Next error_result(E err, ::parley::error_info info) {
+    if constexpr (std::is_same_v<E, ::parley::error>) {
+        static_assert(
+            std::is_same_v<typename Next::error_type, ::parley::error>,
+            "parley: result combinator chain must keep "
+            "parley::error as the error type");
+        return Next(info);
+    } else {
+        static_assert(
+            std::is_same_v<typename Next::error_type, E>,
+            "parley: result combinator chain must keep the "
+            "same custom error type");
+        return Next(err);
+    }
+}
+
 // Call-result deduction through a function template's
 // trailing return type. std::invoke_result_t hard-errors
 // (C2794/C2938) on MSVC for some generic-lambda callables
@@ -176,39 +197,50 @@ public:
     template <class F>
     auto and_then(F&& f) && {
         using next_result = std::decay_t<detail::call_result_t<F&>>;
-        if (!has_) return next_result(error_info());
+        if (!has_) return detail::error_result<next_result>(err_, info_);
         return f();
     }
 
     template <class F>
     auto transform(F&& f) && {
         using U = std::decay_t<detail::call_result_t<F&>>;
-        if (!has_) return result<U>(error_info());
+        if (!has_) return detail::error_result<result<U, E>>(err_, info_);
         if constexpr (std::is_void_v<U>) {
             f();
-            return result<void>{};
+            return result<void, E>{};
         } else {
-            return result<U>(f());
+            return result<U, E>(f());
         }
     }
 
     // Error-path chaining: or_else applies f to the
-    // error_info; f returns a result<void>, which becomes
-    // the result (recovery or a replacement failure). On
-    // success f is not called. map_error transforms the
-    // error_info and keeps the failure.
+    // error (error_info when E is parley::error, the E
+    // value otherwise); f returns a result<void, E>,
+    // which becomes the result (recovery or a replacement
+    // failure). On success f is not called. map_error
+    // transforms the error and keeps the failure.
     template <class F>
     auto or_else(F&& f) && {
+        using arg_type = std::conditional_t<
+            std::is_same_v<E, ::parley::error>, ::parley::error_info, E>;
         using next_result =
-            std::decay_t<detail::call_result_t<F&, ::parley::error_info>>;
+            std::decay_t<detail::call_result_t<F&, arg_type>>;
         if (has_) return next_result{};
-        return f(error_info());
+        if constexpr (std::is_same_v<E, ::parley::error>) {
+            return f(error_info());
+        } else {
+            return f(err_);
+        }
     }
 
     template <class F>
     auto map_error(F&& f) && {
-        if (has_) return result<void>{};
-        return result<void>(f(error_info()));
+        if (has_) return result<void, E>{};
+        if constexpr (std::is_same_v<E, ::parley::error>) {
+            return result<void, E>(f(error_info()));
+        } else {
+            return result<void, E>(f(err_));
+        }
     }
 
 private:
@@ -335,39 +367,50 @@ public:
     template <class F>
     auto and_then(F&& f) && {
         using next_result = std::decay_t<detail::call_result_t<F&, T&&>>;
-        if (!has_) return next_result(error_info());
+        if (!has_) return detail::error_result<next_result>(err_, info_);
         return f(std::move(*this).value());
     }
 
     template <class F>
     auto transform(F&& f) && {
         using U = std::decay_t<detail::call_result_t<F&, T&&>>;
-        if (!has_) return result<U>(error_info());
+        if (!has_) return detail::error_result<result<U, E>>(err_, info_);
         if constexpr (std::is_void_v<U>) {
             f(std::move(*this).value());
-            return result<void>{};
+            return result<void, E>{};
         } else {
-            return result<U>(f(std::move(*this).value()));
+            return result<U, E>(f(std::move(*this).value()));
         }
     }
 
     // Error-path chaining. or_else applies f to the
-    // error_info; f returns a result<T>, which becomes
-    // the result (recovery or a replacement failure).
-    // map_error transforms the error_info and keeps the
-    // failure. On success neither calls f.
+    // error (error_info when E is parley::error, the E
+    // value otherwise); f returns a result<T, E>, which
+    // becomes the result (recovery or a replacement
+    // failure). map_error transforms the error and keeps
+    // the failure. On success neither calls f.
     template <class F>
     auto or_else(F&& f) && {
+        using arg_type = std::conditional_t<
+            std::is_same_v<E, ::parley::error>, ::parley::error_info, E>;
         using next_result =
-            std::decay_t<detail::call_result_t<F&, ::parley::error_info>>;
+            std::decay_t<detail::call_result_t<F&, arg_type>>;
         if (has_) return next_result(std::move(*this).value());
-        return f(error_info());
+        if constexpr (std::is_same_v<E, ::parley::error>) {
+            return f(error_info());
+        } else {
+            return f(err_);
+        }
     }
 
     template <class F>
     auto map_error(F&& f) && {
-        if (has_) return result<T>(std::move(*this).value());
-        return result<T>(f(error_info()));
+        if (has_) return result<T, E>(std::move(*this).value());
+        if constexpr (std::is_same_v<E, ::parley::error>) {
+            return result<T, E>(f(error_info()));
+        } else {
+            return result<T, E>(f(err_));
+        }
     }
 
 private:
