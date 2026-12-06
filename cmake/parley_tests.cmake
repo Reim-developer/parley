@@ -234,6 +234,135 @@ parley_compile_fail_test(handshake_as_not_subtype
     handshake_as_not_subtype.cxx
     "parley: protocol is not a subtype: a select branch label")
 
+parley_compile_fail_test(send_at_select_head
+    send_at_select_head.cxx "parley: protocol expects select here, not send")
+parley_compile_fail_test(send_at_offer_head
+    send_at_offer_head.cxx "parley: protocol expects offer here, not send")
+parley_compile_fail_test(recv_at_select_head
+    recv_at_select_head.cxx "parley: protocol expects select here, not recv")
+parley_compile_fail_test(recv_at_offer_head
+    recv_at_offer_head.cxx "parley: protocol expects offer here, not recv")
+parley_compile_fail_test(select_at_offer_head
+    select_at_offer_head.cxx "parley: protocol expects offer here, not select")
+parley_compile_fail_test(offer_at_select_head
+    offer_at_select_head.cxx "parley: protocol expects select here, not offer")
+parley_compile_fail_test(recv_after_end
+    recv_after_end.cxx "parley: protocol has ended; recv is not allowed here")
+parley_compile_fail_test(select_after_end
+    select_after_end.cxx "parley: protocol has ended; select is not allowed here")
+parley_compile_fail_test(offer_after_end
+    offer_after_end.cxx "parley: protocol has ended; offer is not allowed here")
+parley_compile_fail_test(mp_send_to_at_recv_head
+    mp_send_to_at_recv_head.cxx "parley: protocol expects recv_from here, not send_to")
+parley_compile_fail_test(mp_send_to_at_select_head
+    mp_send_to_at_select_head.cxx "parley: protocol expects select here, not send_to")
+parley_compile_fail_test(mp_send_to_at_offer_head
+    mp_send_to_at_offer_head.cxx "parley: protocol expects offer here, not send_to")
+parley_compile_fail_test(mp_recv_from_at_send_head
+    mp_recv_from_at_send_head.cxx "parley: protocol expects send_to here, not recv_from")
+parley_compile_fail_test(mp_recv_from_at_select_head
+    mp_recv_from_at_select_head.cxx "parley: protocol expects select here, not recv_from")
+parley_compile_fail_test(mp_recv_from_at_offer_head
+    mp_recv_from_at_offer_head.cxx "parley: protocol expects offer here, not recv_from")
+parley_compile_fail_test(mp_select_at_send_head
+    mp_select_at_send_head.cxx "parley: protocol expects send_to here, not select")
+parley_compile_fail_test(mp_select_at_recv_head
+    mp_select_at_recv_head.cxx "parley: protocol expects recv_from here, not select")
+parley_compile_fail_test(mp_select_at_offer_head
+    mp_select_at_offer_head.cxx "parley: protocol expects offer here, not select")
+parley_compile_fail_test(mp_offer_at_send_head
+    mp_offer_at_send_head.cxx "parley: protocol expects send_to here, not offer")
+parley_compile_fail_test(mp_offer_at_recv_head
+    mp_offer_at_recv_head.cxx "parley: protocol expects recv_from here, not offer")
+parley_compile_fail_test(mp_offer_at_select_head
+    mp_offer_at_select_head.cxx "parley: protocol expects select here, not offer")
+parley_compile_fail_test(mp_recv_from_after_end
+    mp_recv_from_after_end.cxx "parley: protocol has ended; recv_from is not allowed here")
+parley_compile_fail_test(mp_select_after_end
+    mp_select_after_end.cxx "parley: protocol has ended; select is not allowed here")
+parley_compile_fail_test(mp_offer_after_end
+    mp_offer_after_end.cxx "parley: protocol has ended; offer is not allowed here")
+parley_compile_fail_test(mp_send_wrong_message_type
+    mp_send_wrong_message_type.cxx "parley: wrong message type for send_to; the protocol's next send to this role carries a different type")
+parley_compile_fail_test(endpoint_not_combinators
+    endpoint_not_combinators.cxx "parley: endpoint protocol is not built from parley combinators")
+parley_compile_fail_test(endpoint_var_unbound
+    endpoint_var_unbound.cxx "parley: var<...> used outside its rec<...>")
+parley_compile_fail_test(endpoint_duplicate_label
+    endpoint_duplicate_label.cxx "parley: duplicate branch label in select/offer")
+parley_compile_fail_test(endpoint_bad_transport
+    endpoint_bad_transport.cxx "parley: transport must provide bool send_bytes")
+parley_compile_fail_test(endpoint_bare_branch
+    endpoint_bare_branch.cxx "parley: invalid protocol: branch<...> may only appear inside select/offer")
+parley_compile_fail_test(endpoint_empty_select
+    endpoint_empty_select.cxx "parley: select/offer must declare at least one branch")
+parley_compile_fail_test(endpoint_empty_offer
+    endpoint_empty_offer.cxx "parley: select/offer must declare at least one branch")
+parley_compile_fail_test(mp_local_not_combinators
+    mp_local_not_combinators.cxx "parley: local protocol is not built from parley local combinators")
+parley_compile_fail_test(mp_lvar_unbound
+    mp_lvar_unbound.cxx "parley: lvar<...> used outside its lrec<...>")
+parley_compile_fail_test(mp_duplicate_llabel
+    mp_duplicate_llabel.cxx "parley: duplicate branch label in lselect/loffer")
+parley_compile_fail_test(mp_bare_lbranch
+    mp_bare_lbranch.cxx "parley: invalid local protocol: lbranch<...> may only appear inside lselect/loffer")
+parley_compile_fail_test(mp_empty_lselect
+    mp_empty_lselect.cxx "parley: lselect/loffer must declare at least one branch")
+parley_compile_fail_test(mp_empty_loffer
+    mp_empty_loffer.cxx "parley: lselect/loffer must declare at least one branch")
+parley_compile_fail_test(lseq_bad_element
+    lseq_bad_element.cxx "parley: lseq element is not built from lsend/lrecv/lselect/loffer/lrec/lvar/lend")
+parley_compile_fail_test(lrec_not_last
+    lrec_not_last.cxx "parley: lrec/lvar may only appear last in lseq")
+parley_compile_fail_test(lvar_not_last
+    lvar_not_last.cxx "parley: lrec/lvar may only appear last in lseq")
+parley_compile_fail_test(mp_bad_transport
+    mp_bad_transport.cxx "parley: multiparty transport must provide bool send_to")
+parley_compile_fail_test(gseq_bad_element
+    gseq_bad_element.cxx "parley: gseq element is not built from gmsg/gchoice/grec/gvar/gend")
+parley_compile_fail_test(grec_not_last
+    grec_not_last.cxx "parley: grec/gvar may only appear last in gseq")
+parley_compile_fail_test(gvar_not_last
+    gvar_not_last.cxx "parley: grec/gvar may only appear last in gseq")
+parley_compile_fail_test(roles_empty
+    roles_empty.cxx "parley: roles list must not be empty")
+parley_compile_fail_test(roles_duplicate
+    roles_duplicate.cxx "parley: duplicate role in roles list")
+parley_compile_fail_test(global_body_invalid
+    global_body_invalid.cxx "parley: global protocol body is not built from gmsg/gchoice/grec/gvar/gend")
+parley_compile_fail_test(gchoice_empty
+    gchoice_empty.cxx "parley: gchoice must declare at least one branch")
+parley_compile_fail_test(rec_not_last
+    rec_not_last.cxx "parley: rec<...> must be the last element of seq<...>")
+parley_compile_fail_test(var_not_last
+    var_not_last.cxx "parley: var<...> must be the last element of seq<...>")
+parley_compile_fail_test(payload_tag_missing
+    payload_tag_missing.cxx "parley: no payload_tag for this payload type")
+parley_compile_fail_test(memcpy_codec_nontrivial
+    memcpy_codec_nontrivial.cxx "parley: memcpy_codec requires a trivially copyable type")
+parley_compile_fail_test(handshake_not_protocol
+    handshake_not_protocol.cxx "parley: handshake<P> requires a protocol type")
+parley_compile_fail_test(handshake_unbound_var
+    handshake_unbound_var.cxx "parley: protocol has an unbound var")
+parley_compile_fail_test(handshake_as_not_protocols
+    handshake_as_not_protocols.cxx "parley: handshake_as<P, Q> requires protocol types")
+parley_compile_fail_test(handshake_as_unbound_var
+    handshake_as_unbound_var.cxx "parley: protocol has an unbound var")
+parley_compile_fail_test(loop_body_wrong_endpoint
+    loop_body_wrong_endpoint.cxx "parley: loop body must return loop_outcome<EP, R> with EP the endpoint type passed to loop()")
+parley_compile_fail_test(loop_outcome_wrong_return
+    loop_outcome_wrong_return.cxx "parley: loop body and loop match handlers must return again")
+parley_compile_fail_test(match_handlers_disagree
+    match_handlers_disagree.cxx "parley: offer handlers must all return the same type")
+parley_compile_fail_test(result_not_copyable
+    result_not_copyable.cxx "parley: result<T> is not copyable because T is not copyable")
+parley_compile_fail_test(result_chain_changes_error_type
+    result_chain_changes_error_type.cxx "parley: result combinator chain must keep parley::error as the error type")
+parley_compile_fail_test(result_chain_changes_custom_error_type
+    result_chain_changes_custom_error_type.cxx "parley: result combinator chain must keep the same custom error type")
+parley_compile_fail_test(subtype_depth_exceeded
+    subtype_depth_exceeded.cxx "parley: subtype check exceeded its depth budget")
+
 # The async header must reject C++17 with its
 # requirement diagnostic, at any project standard.
 add_test(NAME async_cxx17_guard
@@ -269,4 +398,34 @@ if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
     parley_compile_fail_test(async_flow_select_unknown_label
         async_flow_select_unknown_label.cxx
         "parley: select label is not a branch")
+    parley_compile_fail_test(async_endpoint_not_combinators
+        async_endpoint_not_combinators.cxx "parley: endpoint protocol is not built from parley combinators")
+    parley_compile_fail_test(async_endpoint_var_unbound
+        async_endpoint_var_unbound.cxx "parley: var<...> used outside its rec<...>")
+    parley_compile_fail_test(async_endpoint_duplicate_label
+        async_endpoint_duplicate_label.cxx "parley: duplicate branch label in select/offer")
+    parley_compile_fail_test(async_endpoint_bad_transport
+        async_endpoint_bad_transport.cxx "parley: async transport must provide async_send")
+    parley_compile_fail_test(async_endpoint_bare_branch
+        async_endpoint_bare_branch.cxx "parley: invalid protocol: branch<...> may only appear inside select/offer")
+    parley_compile_fail_test(async_endpoint_empty_select
+        async_endpoint_empty_select.cxx "parley: select/offer must declare at least one branch")
+    parley_compile_fail_test(async_mp_bad_transport
+        async_mp_bad_transport.cxx "parley: async multiparty transport must provide async_send_to")
+    parley_compile_fail_test(async_mp_local_not_combinators
+        async_mp_local_not_combinators.cxx "parley: local protocol is not built from parley local combinators")
+    parley_compile_fail_test(co_handshake_not_protocol
+        co_handshake_not_protocol.cxx "parley: co_handshake<P> requires a protocol type")
+    parley_compile_fail_test(co_handshake_unbound_var
+        co_handshake_unbound_var.cxx "parley: protocol has an unbound var")
+    parley_compile_fail_test(co_handshake_as_not_protocols
+        co_handshake_as_not_protocols.cxx "parley: co_handshake_as<P, Q> requires protocol types")
+    parley_compile_fail_test(async_match_handlers_disagree
+        async_match_handlers_disagree.cxx "parley: offer handlers must all return the same type")
+    parley_compile_fail_test(co_loop_body_wrong_endpoint
+        co_loop_body_wrong_endpoint.cxx "parley: loop body must return loop_outcome<EP, R> with EP the endpoint type passed to co_loop()")
+    parley_compile_fail_test(co_flow_recv_then_bad_continuation
+        co_flow_recv_then_bad_continuation.cxx "parley: co_flow recv_then continuation must return")
+    parley_compile_fail_test(co_mp_flow_recv_then_bad_continuation
+        co_mp_flow_recv_then_bad_continuation.cxx "parley: co_mp_flow recv_then continuation must return")
 endif()
