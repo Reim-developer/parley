@@ -26,6 +26,12 @@
 // no byte was lost and the protocol state is unchanged, so
 // the same operation may be retried on the same endpoint
 // object. Partial frame data is retained across the retry.
+// A sender-side frame-limit failure (error::frame_too_large
+// from send/send_to, where the encoded payload exceeds
+// MaxFrame) is likewise non-consuming: the check fires
+// before any byte is written, so the send may be retried
+// with a smaller payload. A frame_too_large reported for
+// a received frame remains consuming.
 //
 // Transport requirements (checked at compile time):
 //     bool send_bytes(const std::uint8_t*, std::size_t);
@@ -459,6 +465,18 @@ public:
     // error::invalid_state.
     bool alive() const noexcept { return state_.alive; }
 
+    // The owned transport, for transport-level control
+    // the protocol layer does not model (socket options,
+    // shutdown from another thread, deadlines). The
+    // reference is valid while this endpoint object is
+    // alive; operations move the transport into the
+    // next-state endpoint, so do not store the reference
+    // across an operation.
+    Transport& transport() & noexcept { return state_.transport; }
+    const Transport& transport() const& noexcept {
+        return state_.transport;
+    }
+
     // Rewraps this endpoint as protocol Q, moving the
     // session state unchanged. Requires
     // wire_compatible_v<P, Q>: P must be a subtype of Q
@@ -507,23 +525,27 @@ public:
         if constexpr (detail::has_codec_v<detail::head_msg_t<P>> &&
                       std::is_constructible_v<detail::head_msg_t<P>,
                                               Msg&&>) {
+            result<void> sent;
             if constexpr (std::is_same_v<std::decay_t<Msg>,
                                          detail::head_msg_t<P>>) {
-                if (auto r = detail::core_send<Transport,
-                                               detail::head_msg_t<P>,
-                                               MaxFrame>(state_, msg);
-                    !r) {
-                    return r.error_info();
-                }
+                sent = detail::core_send<Transport,
+                                         detail::head_msg_t<P>,
+                                         MaxFrame>(state_, msg);
             } else {
                 detail::head_msg_t<P> converted(std::forward<Msg>(msg));
-                if (auto r = detail::core_send<Transport,
-                                               detail::head_msg_t<P>,
-                                               MaxFrame>(state_,
-                                                         converted);
-                    !r) {
-                    return r.error_info();
+                sent = detail::core_send<Transport,
+                                         detail::head_msg_t<P>,
+                                         MaxFrame>(state_, converted);
+            }
+            if (!sent) {
+                // A sender-side frame-limit failure wrote
+                // no byte: the endpoint stays alive and
+                // the send may be retried with a smaller
+                // payload.
+                if (sent.error() == error::frame_too_large) {
+                    state_.alive = true;
                 }
+                return sent.error_info();
             }
         }
         return take_next<detail::next_t<P>>();

@@ -201,6 +201,15 @@ public:
 
     bool alive() const noexcept { return alive_; }
 
+    // The owned role channel, for transport-level
+    // control the protocol layer does not model. Call
+    // only while no operation is in flight: an in-flight
+    // operation owns the channel, and the reference is
+    // valid only while this endpoint object is alive
+    // and idle.
+    T& transport() & noexcept { return channel_.transport; }
+    const T& transport() const& noexcept { return channel_.transport; }
+
     // Rewraps this endpoint as global protocol G2 at
     // session start, moving the channel unchanged.
     // Requires mp_is_subtype_v<G, G2> and a session-start
@@ -275,6 +284,16 @@ public:
             }
         }
         alive_ = false;
+        // A sender-side frame-limit failure wrote no
+        // byte: reclaim the channel so the endpoint
+        // stays alive and the send may be retried with
+        // a smaller payload. The awaitable still
+        // reports the failure.
+        if (st->finished.load(std::memory_order_acquire) &&
+            st->err.code == error::frame_too_large) {
+            channel_ = std::move(st->channel);
+            alive_ = true;
+        }
         using next =
             async_mp_endpoint<G, Role, T, MaxFrame, detail::lnext_t<Local>>;
         auto build = detail::adopt_builder<next>();

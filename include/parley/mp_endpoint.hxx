@@ -344,6 +344,17 @@ public:
 
     bool alive() const noexcept { return state_.alive(); }
 
+    // The owned role channel, for transport-level
+    // control the protocol layer does not model. The
+    // reference is valid while this endpoint object is
+    // alive; operations move the channel into the
+    // next-state endpoint, so do not store the reference
+    // across an operation.
+    Transport& transport() & noexcept { return state_.channel; }
+    const Transport& transport() const& noexcept {
+        return state_.channel;
+    }
+
     // Rewraps this endpoint as global protocol G2 at
     // session start, moving the channel state unchanged.
     // Requires mp_is_subtype_v<G, G2> and a session-start
@@ -423,25 +434,29 @@ public:
                                               Msg&&>) {
             constexpr std::size_t peer =
                 detail::role_index_v<To, roles_list>;
+            result<void> sent;
             if constexpr (std::is_same_v<std::decay_t<Msg>,
                                          detail::lhead_msg_t<Local>>) {
-                if (auto r = detail::mp_core_send<Transport,
-                                                  detail::lhead_msg_t<Local>,
-                                                  MaxFrame>(state_, peer,
-                                                            msg);
-                    !r) {
-                    return r.error_info();
-                }
+                sent = detail::mp_core_send<Transport,
+                                            detail::lhead_msg_t<Local>,
+                                            MaxFrame>(state_, peer, msg);
             } else {
                 detail::lhead_msg_t<Local> converted(
                     std::forward<Msg>(msg));
-                if (auto r = detail::mp_core_send<Transport,
-                                                  detail::lhead_msg_t<Local>,
-                                                  MaxFrame>(state_, peer,
-                                                            converted);
-                    !r) {
-                    return r.error_info();
+                sent = detail::mp_core_send<Transport,
+                                            detail::lhead_msg_t<Local>,
+                                            MaxFrame>(state_, peer,
+                                                      converted);
+            }
+            if (!sent) {
+                // A sender-side frame-limit failure wrote
+                // no byte: the endpoint stays alive and
+                // the send may be retried with a smaller
+                // payload.
+                if (sent.error() == error::frame_too_large) {
+                    state_.core.alive = true;
                 }
+                return sent.error_info();
             }
         }
         return take_next<detail::lnext_t<Local>>();
