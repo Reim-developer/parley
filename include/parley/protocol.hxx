@@ -372,8 +372,12 @@ struct head_of {
 template <class P>
 using head_t = typename head_of<P>::type;
 
+// Total: a non-action head reports end so that head
+// analysis never hard-errors on invalid protocols; the
+// curated protocol-validity static_asserts remain the
+// diagnostic for those types.
 template <class H>
-struct head_kind_of;
+struct head_kind_of : std::integral_constant<head_kind, head_kind::end> {};
 
 template <>
 struct head_kind_of<end> : std::integral_constant<head_kind, head_kind::end> {

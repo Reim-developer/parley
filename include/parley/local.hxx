@@ -337,8 +337,12 @@ enum class lhead_kind { send, recv, select, offer, end };
 template <class P>
 using lhead_t = lunfold_t<P>;
 
+// Total: a non-action head reports end so that head
+// analysis never hard-errors on invalid local
+// protocols; the curated validity static_asserts
+// remain the diagnostic for those types.
 template <class H>
-struct lhead_kind_of;
+struct lhead_kind_of : std::integral_constant<lhead_kind, lhead_kind::end> {};
 
 template <>
 struct lhead_kind_of<lend>
