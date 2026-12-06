@@ -92,6 +92,14 @@ struct iocp_state {
     std::mutex mutex;
     std::map<OVERLAPPED*, std::unique_ptr<iocp_op>> pending;
     std::atomic<bool> stopping{false};
+
+    // Handles close when the last reference dies: the
+    // worker thread holds one, so the port outlives
+    // every queued completion.
+    ~iocp_state() {
+        if (socket != INVALID_SOCKET) ::closesocket(socket);
+        if (port != nullptr) ::CloseHandle(port);
+    }
 };
 
 // Completion-port worker: dispatches each completion
@@ -104,9 +112,13 @@ void iocp_worker(std::shared_ptr<iocp_state> state) {
         const BOOL ok = ::GetQueuedCompletionStatus(
             state->port, &bytes, &key, &overlapped, INFINITE);
         if (overlapped == nullptr) {
-            // Stop sentinel (or a failed wait with no
-            // operation attached).
-            if (state->stopping.load(std::memory_order_acquire)) return;
+            // Stop sentinel: exit once every pending
+            // operation has completed, so no OVERLAPPED
+            // is freed while the kernel still owns it.
+            if (state->stopping.load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                if (state->pending.empty()) return;
+            }
             continue;
         }
         std::unique_ptr<iocp_op> op;
@@ -126,6 +138,13 @@ void iocp_worker(std::shared_ptr<iocp_state> state) {
         } else {
             op->recv_done(
                 {parley::recv_status::bytes, static_cast<std::size_t>(bytes)});
+        }
+        // Shutdown drain: the sentinel may precede the
+        // cancellation completions, so exit here once
+        // the last pending operation has completed.
+        if (state->stopping.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->pending.empty()) return;
         }
     }
 }
@@ -240,14 +259,17 @@ private:
         abort();
         state_->stopping.store(true, std::memory_order_release);
         ::PostQueuedCompletionStatus(state_->port, 0, 0, nullptr);
-        if (worker_.joinable()) worker_.join();
-        if (state_->socket != INVALID_SOCKET) {
-            ::closesocket(state_->socket);
-            state_->socket = INVALID_SOCKET;
-        }
-        if (state_->port != nullptr) {
-            ::CloseHandle(state_->port);
-            state_->port = nullptr;
+        if (worker_.joinable()) {
+            // The final completion resumes on the worker
+            // thread and may destroy the transport there;
+            // joining self would terminate the process.
+            // Detaching is safe: the worker holds a state
+            // reference and exits after draining.
+            if (std::this_thread::get_id() == worker_.get_id()) {
+                worker_.detach();
+            } else {
+                worker_.join();
+            }
         }
         state_.reset();
     }
