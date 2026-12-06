@@ -152,7 +152,9 @@ bool parley_client_rounds(Ep& ep, std::string& payload, std::uint64_t seq0,
 
 RunOutcome run_parley_threaded(std::size_t size, std::size_t iters) {
     constexpr std::size_t kWarmup = 5000;
-    auto [a, b] = parley::make_pair<str_proto>();
+    auto pair = parley::make_pair<str_proto>();
+    auto& a = pair.first;
+    auto& b = pair.second;
     std::uint64_t server_sink = 0;
     bool server_ok = false;
     std::thread server([&] {
@@ -205,7 +207,9 @@ bool baseline_client_rounds(PipeEnd& client,
 
 RunOutcome run_baseline_threaded(std::size_t size, std::size_t iters) {
     constexpr std::size_t kWarmup = 5000;
-    auto [client, server] = make_pipe_pair();
+    auto pipes = make_pipe_pair();
+    auto& client = pipes.first;
+    auto& server = pipes.second;
     std::uint64_t server_sink = 0;
     bool server_ok = false;
     std::thread srv([&] {
