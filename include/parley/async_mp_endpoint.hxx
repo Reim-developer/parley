@@ -268,7 +268,10 @@ public:
                 std::is_constructible_v<detail::lhead_msg_t<Local>, Msg&&>,
             "parley: wrong message type for send_to; the protocol's "
             "next send to this role carries a different type");
-        detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        if constexpr (detail::lhead_kind_v<Local> ==
+                      detail::lhead_kind::send) {
+            detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        }
         auto st = detail::begin_op(std::move(channel_), alive_);
         if (alive_) {
             if constexpr (detail::has_codec_v<
@@ -315,7 +318,10 @@ public:
             detail::lhead_kind_v<Local> != detail::lhead_kind::recv ||
                 std::is_same_v<From, detail::lhead_role_t<Local>>,
             "parley: protocol expects recv from a different role here");
-        detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        if constexpr (detail::lhead_kind_v<Local> ==
+                      detail::lhead_kind::recv) {
+            detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        }
         auto st = detail::begin_op(std::move(channel_), alive_);
         st->max_frame = MaxFrame;
         st->peer = detail::role_index_v<From, roles_list>;

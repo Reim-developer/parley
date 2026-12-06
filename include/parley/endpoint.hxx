@@ -516,7 +516,10 @@ public:
                 std::is_constructible_v<detail::head_msg_t<P>, Msg&&>,
             "parley: wrong message type for send; the protocol's next "
             "send carries a different type");
-        detail::assert_message_codec<detail::head_msg_t<P>>();
+        if constexpr (detail::head_kind_v<P> ==
+                      detail::head_kind::send) {
+            detail::assert_message_codec<detail::head_msg_t<P>>();
+        }
         if (!state_.alive) return error::invalid_state;
         state_.alive = false;
         // The if constexpr keeps a mismatched Msg from
@@ -571,7 +574,10 @@ public:
                            detail::head_msg_t<P>, std::monostate>,
         endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
         detail::assert_recv_head<P>();
-        detail::assert_message_codec<detail::head_msg_t<P>>();
+        if constexpr (detail::head_kind_v<P> ==
+                      detail::head_kind::recv) {
+            detail::assert_message_codec<detail::head_msg_t<P>>();
+        }
         return error::decode_failed;
     }
 
@@ -580,7 +586,10 @@ public:
                            detail::head_msg_t<P>, std::monostate>,
         endpoint<detail::next_t<P>, Transport, MaxFrame>>> {
         detail::assert_recv_head<P>();
-        detail::assert_message_codec<detail::head_msg_t<P>>();
+        if constexpr (detail::head_kind_v<P> ==
+                      detail::head_kind::recv) {
+            detail::assert_message_codec<detail::head_msg_t<P>>();
+        }
         if (!state_.alive) return error::invalid_state;
         state_.alive = false;
         auto decoded =

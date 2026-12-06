@@ -425,7 +425,10 @@ public:
                 std::is_constructible_v<detail::lhead_msg_t<Local>, Msg&&>,
             "parley: wrong message type for send_to; the protocol's "
             "next send to this role carries a different type");
-        detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        if constexpr (detail::lhead_kind_v<Local> ==
+                      detail::lhead_kind::send) {
+            detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        }
         if (!state_.core.alive) return error::invalid_state;
         state_.core.alive = false;
         if constexpr (detail::has_codec_v<detail::lhead_msg_t<Local>> &&
@@ -507,7 +510,10 @@ public:
             detail::lhead_kind_v<Local> != detail::lhead_kind::recv ||
                 std::is_same_v<From, detail::lhead_role_t<Local>>,
             "parley: protocol expects recv from a different role here");
-        detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        if constexpr (detail::lhead_kind_v<Local> ==
+                      detail::lhead_kind::recv) {
+            detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        }
         return error::decode_failed;
     }
 
@@ -522,7 +528,10 @@ public:
             detail::lhead_kind_v<Local> != detail::lhead_kind::recv ||
                 std::is_same_v<From, detail::lhead_role_t<Local>>,
             "parley: protocol expects recv from a different role here");
-        detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        if constexpr (detail::lhead_kind_v<Local> ==
+                      detail::lhead_kind::recv) {
+            detail::assert_message_codec<detail::lhead_msg_t<Local>>();
+        }
         if (!state_.core.alive) return error::invalid_state;
         state_.core.alive = false;
         constexpr std::size_t peer =

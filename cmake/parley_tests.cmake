@@ -328,6 +328,12 @@ parley_compile_fail_test(mp_negotiated_no_predecessor
 parley_compile_fail_test(negotiated_no_predecessor
     negotiated_no_predecessor.cxx
     "parley: negotiated_handshake requires a predecessor declaration")
+parley_compile_fail_test(recv_at_offer
+    recv_at_offer.cxx
+    "parley: protocol expects offer here, not recv")
+parley_compile_fail_test(match_missing_branch_in_loop
+    match_missing_branch_in_loop.cxx
+    "parley: offer handler missing")
 parley_compile_fail_test(mp_handshake_invalid
     mp_handshake_invalid.cxx
     "parley: mp_handshake<G, Role> requires a projectable global protocol")

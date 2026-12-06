@@ -143,14 +143,22 @@ struct match_traits_of {
                                        typename unify::ep_type, DefaultEP>;
     using loop_r = typename unify::r_type;
 
+    static constexpr bool all_invocable =
+        (std::is_invocable_v<Visitor&, Alt&&> && ...);
+
+    // When coverage fails but the handlers present are
+    // loop-shaped, keep the loop_outcome return shape so
+    // the coverage diagnostic is not buried under a
+    // loop-shape cascade from an enclosing loop().
+    static constexpr bool coverage_fallback =
+        !all_invocable && loop_shape<return_type>::shaped;
+
     using value_type = std::conditional_t<
-        loop_unified || loop_conflict, loop_outcome<loop_ep, loop_r>,
+        loop_unified || loop_conflict || coverage_fallback,
+        loop_outcome<loop_ep, loop_r>,
         typename result_value<return_type>::type>;
     static constexpr bool flatten =
         loop_unified || result_value<return_type>::is_result;
-
-    static constexpr bool all_invocable =
-        (std::is_invocable_v<Visitor&, Alt&&> && ...);
 
     static constexpr bool uniform_return =
         !all_invocable ||
