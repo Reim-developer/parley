@@ -23,11 +23,13 @@ jobs:
           - os: ubuntu-latest
             label: gcc
             cxx: g++
-            config: ""
+            build_config: ""
+            test_config: ""
           - os: windows-latest
             label: msvc
             cxx: ""
-            config: "-C Release"
+            build_config: "--config Release"
+            test_config: "-C Release"
 
     steps:
       - uses: actions/checkout@v7
@@ -45,7 +47,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DPARLEY_BUILD_SIM_TESTS=ON
 
       - name: Build
-        run: cmake --build build ${{ matrix.config }} --target parley_sim_tests
+        run: cmake --build build ${{ matrix.build_config }} --target parley_sim_tests
 
       - name: Test
-        run: ctest --test-dir build ${{ matrix.config }} -R AsyncSim --output-on-failure
+        run: ctest --test-dir build ${{ matrix.test_config }} -R AsyncSim --output-on-failure
