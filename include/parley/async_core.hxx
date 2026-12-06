@@ -183,7 +183,6 @@ struct async_op_state
 
     // Driver outcome slot.
     std::atomic<bool> driving{false};
-    std::atomic<bool> has_outcome{false};
     bool send_ok = false;
     recv_outcome recv_oc{recv_status::error, 0};
     std::size_t requested = 0;
@@ -225,7 +224,35 @@ struct async_op_state
     void cancel() {
         cancelled.store(true, std::memory_order_release);
         finish(error::cancelled);
-        channel.abort();
+        try {
+            channel.abort();
+        } catch (...) {
+            // abort() is best-effort teardown; a throwing
+            // abort must not escape into the cancelling
+            // thread.
+        }
+    }
+
+    // Outcome handoff: 0 = empty, 1 = a completion is
+    // writing, 2 = ready, 3 = the driver is reading.
+    // The first completion claims the slot; duplicate
+    // or late completions are dropped, so the outcome
+    // value is never overwritten while the driver
+    // consumes it.
+    std::atomic<int> outcome_state{0};
+
+    bool claim_outcome_slot() {
+        int expected = 0;
+        return outcome_state.compare_exchange_strong(
+            expected, 1, std::memory_order_seq_cst);
+    }
+
+    void publish_outcome() {
+        outcome_state.store(2, std::memory_order_seq_cst);
+    }
+
+    bool outcome_ready() const {
+        return outcome_state.load(std::memory_order_seq_cst) == 2;
     }
 
     // --- send driver ---
@@ -233,8 +260,9 @@ struct async_op_state
     void kick_send() { drive_send(); }
 
     void on_send_outcome(bool ok) {
+        if (!claim_outcome_slot()) return;
         send_ok = ok;
-        has_outcome.store(true, std::memory_order_seq_cst);
+        publish_outcome();
         drive_send();
     }
 
@@ -246,25 +274,37 @@ struct async_op_state
         }
         while (true) {
             if (finished.load(std::memory_order_seq_cst)) break;
-            if (has_outcome.load(std::memory_order_seq_cst)) {
-                has_outcome.store(false, std::memory_order_seq_cst);
-                if (!send_ok) {
-                    finish(error::transport_error);
-                    break;
+            if (outcome_ready()) {
+                int state = 2;
+                if (outcome_state.compare_exchange_strong(
+                        state, 3, std::memory_order_seq_cst)) {
+                    const bool ok = send_ok;
+                    outcome_state.store(0, std::memory_order_seq_cst);
+                    if (!ok) {
+                        finish(error::transport_error);
+                        break;
+                    }
+                    ++send_step;
+                    if (send_step >= send_peers.size()) {
+                        finish(error::ok);
+                        break;
+                    }
                 }
-                ++send_step;
-                if (send_step >= send_peers.size()) {
-                    finish(error::ok);
-                    break;
-                }
+                continue;
             }
             auto self = this->shared_from_this();
-            channel.send(send_peers[send_step], frame.data(), frame.size(),
-                         [self](bool ok) { self->on_send_outcome(ok); });
-            if (!has_outcome.load(std::memory_order_seq_cst)) break;
+            try {
+                channel.send(send_peers[send_step], frame.data(),
+                             frame.size(),
+                             [self](bool ok) { self->on_send_outcome(ok); });
+            } catch (...) {
+                finish(error::transport_error);
+                break;
+            }
+            if (!outcome_ready()) break;
         }
         driving.store(false, std::memory_order_seq_cst);
-        if (has_outcome.load(std::memory_order_seq_cst) &&
+        if (outcome_ready() &&
             !finished.load(std::memory_order_seq_cst)) {
             drive_send();
         }
@@ -275,8 +315,9 @@ struct async_op_state
     void kick_recv() { drive_recv(); }
 
     void on_recv_outcome(recv_outcome o) {
+        if (!claim_outcome_slot()) return;
         recv_oc = o;
-        has_outcome.store(true, std::memory_order_seq_cst);
+        publish_outcome();
         drive_recv();
     }
 
@@ -288,9 +329,14 @@ struct async_op_state
         }
         while (true) {
             if (finished.load(std::memory_order_seq_cst)) break;
-            if (has_outcome.load(std::memory_order_seq_cst)) {
-                has_outcome.store(false, std::memory_order_seq_cst);
-                if (!process_recv_outcome()) break;
+            if (outcome_ready()) {
+                int state = 2;
+                if (outcome_state.compare_exchange_strong(
+                        state, 3, std::memory_order_seq_cst)) {
+                    const recv_outcome o = recv_oc;
+                    outcome_state.store(0, std::memory_order_seq_cst);
+                    if (!process_recv_outcome(o)) break;
+                }
                 continue;
             }
             std::uint8_t* buf = nullptr;
@@ -304,24 +350,29 @@ struct async_op_state
             }
             requested = n;
             auto self = this->shared_from_this();
-            channel.recv(peer, buf, n, [self](recv_outcome o) {
-                self->on_recv_outcome(o);
-            });
-            if (!has_outcome.load(std::memory_order_seq_cst)) break;
+            try {
+                channel.recv(peer, buf, n, [self](recv_outcome o) {
+                    self->on_recv_outcome(o);
+                });
+            } catch (...) {
+                finish(error::transport_error);
+                break;
+            }
+            if (!outcome_ready()) break;
         }
         driving.store(false, std::memory_order_seq_cst);
-        if (has_outcome.load(std::memory_order_seq_cst) &&
+        if (outcome_ready() &&
             !finished.load(std::memory_order_seq_cst)) {
             drive_recv();
         }
     }
 
-    // Consumes recv_oc. Returns false when the operation
-    // finished. Validation goes through the shared frame
-    // helpers in framing.hxx, so error mapping matches
-    // the synchronous frame reader exactly.
-    bool process_recv_outcome() {
-        const recv_outcome o = recv_oc;
+    // Consumes one receive outcome. Returns false when
+    // the operation finished. Validation goes through
+    // the shared frame helpers in framing.hxx, so error
+    // mapping matches the synchronous frame reader
+    // exactly.
+    bool process_recv_outcome(recv_outcome o) {
         switch (o.status) {
             case recv_status::bytes: {
                 if (!valid_byte_count(o.bytes, requested)) {
