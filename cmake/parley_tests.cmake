@@ -41,12 +41,20 @@ add_executable(parley_tests
     tests/test_handshake.cxx
     tests/test_hostile.cxx
 )
+if(NOT WIN32)
+    target_sources(parley_tests PRIVATE
+        tests/test_socket_hostile_sync.cxx)
+endif()
 # Async tests require C++20 coroutines.
 if(CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 20)
     target_sources(parley_tests PRIVATE tests/test_async.cxx
         tests/test_async_handshake.cxx tests/test_async_hostile.cxx
         tests/test_async_mp.cxx tests/test_async_flow.cxx
         tests/test_async_mp_flow.cxx)
+    if(NOT WIN32)
+        target_sources(parley_tests PRIVATE
+            tests/test_socket_hostile_async.cxx)
+    endif()
     if(MSVC)
         # MSVC 14.52 intermittently crashes (C1001)
         # in parallel backend codegen on the
