@@ -89,10 +89,105 @@ struct lbranches_fp<Roles, Binders> {
 template <class Roles, class Binders, class L, class C, class... Rest>
 struct lbranches_fp<Roles, Binders, lbranch<L, C>, Rest...> {
     static constexpr std::uint64_t value(std::uint64_t h) {
+        static_assert(
+            label_id_assigned_v<L>,
+            "parley: no label_id for this branch label; "
+            "fingerprinted protocols require an explicit "
+            "id per branch label — specialize "
+            "parley::label_id<L> with an id distinct from "
+            "the protocol's other labels (e.g. template "
+            "<> struct parley::label_id<MyLabel> : "
+            "std::integral_constant<std::uint64_t, 1> {})");
         return lbranches_fp<Roles, Binders, Rest...>::value(
             local_fp_impl<C, Roles, Binders>::value(
                 fnv_mix_u64(h, label_id_v<L>)));
     }
+};
+
+// Branch labels occurring in a local protocol, in walk
+// order (a label type may occur more than once).
+template <class P>
+struct lfp_labels;
+
+template <class... Ps>
+struct lfp_labels_concat;
+
+template <>
+struct lfp_labels_concat<> {
+    using type = binder_list<>;
+};
+
+template <class H, class... Rest>
+struct lfp_labels_concat<H, Rest...> {
+    using type = typename label_list_concat<
+        typename lfp_labels<H>::type,
+        typename lfp_labels_concat<Rest...>::type>::type;
+};
+
+template <>
+struct lfp_labels<lend> {
+    using type = binder_list<>;
+};
+
+template <class To, class T, class C>
+struct lfp_labels<lsend<To, T, C>> {
+    using type = typename lfp_labels<C>::type;
+};
+
+template <class From, class T, class C>
+struct lfp_labels<lrecv<From, T, C>> {
+    using type = typename lfp_labels<C>::type;
+};
+
+template <class L, class C>
+struct lfp_labels<lbranch<L, C>> {
+    using type = typename label_list_concat<
+        binder_list<L>, typename lfp_labels<C>::type>::type;
+};
+
+template <class Rc, class... B>
+struct lfp_labels<lselect<Rc, B...>> {
+    using type = typename lfp_labels_concat<B...>::type;
+};
+
+template <class F, class... B>
+struct lfp_labels<loffer<F, B...>> {
+    using type = typename lfp_labels_concat<B...>::type;
+};
+
+template <class L, class B>
+struct lfp_labels<lrec<L, B>> {
+    using type = typename lfp_labels<B>::type;
+};
+
+template <class L>
+struct lfp_labels<lvar<L>> {
+    using type = binder_list<>;
+};
+
+// Branch labels of a global protocol: the union over
+// all roles' projections.
+template <class G, class... Rs>
+struct global_fp_labels;
+
+template <class G>
+struct global_fp_labels<G> {
+    using type = binder_list<>;
+};
+
+template <class G, class R, class... Rest>
+struct global_fp_labels<G, R, Rest...> {
+    using type = typename label_list_concat<
+        typename lfp_labels<project_t<G, R>>::type,
+        typename global_fp_labels<G, Rest...>::type>::type;
+};
+
+template <class G, class Roles>
+struct global_fp_labels_of;
+
+template <class G, class... Rs>
+struct global_fp_labels_of<G, roles<Rs...>> {
+    using type = typename global_fp_labels<G, Rs...>::type;
 };
 
 template <class Rc, class Roles>
@@ -177,7 +272,15 @@ struct local_fingerprint
     : std::integral_constant<
           std::uint64_t,
           detail::local_fp_impl<P, Roles, detail::binder_list<>>::value(
-              detail::fnv_offset)> {};
+              detail::fnv_offset)> {
+    static_assert(
+        detail::label_ids_distinct_v<
+            typename detail::lfp_labels<P>::type>,
+        "parley: duplicate label_id in this protocol; "
+        "distinct branch labels must have distinct "
+        "label_id values — assign a unique id to each "
+        "label");
+};
 
 template <class P, class Roles>
 inline constexpr std::uint64_t local_fingerprint_v =
@@ -187,7 +290,15 @@ template <class G>
 struct global_fingerprint
     : std::integral_constant<
           std::uint64_t,
-          detail::global_fp_of<G, typename G::roles_list>::value> {};
+          detail::global_fp_of<G, typename G::roles_list>::value> {
+    static_assert(
+        detail::label_ids_distinct_v<typename detail::global_fp_labels_of<
+            G, typename G::roles_list>::type>,
+        "parley: duplicate label_id in this protocol; "
+        "distinct branch labels must have distinct "
+        "label_id values — assign a unique id to each "
+        "label");
+};
 
 template <class G>
 inline constexpr std::uint64_t global_fingerprint_v =

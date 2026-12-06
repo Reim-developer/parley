@@ -27,12 +27,20 @@
 // Customization points:
 //
 //   label_id<L>::value     distinguishes branch labels.
-//                          The default is 0 for every
-//                          label: protocols differing
-//                          only in label identity then
-//                          fingerprint equally. Assign
-//                          distinct ids to labels that
-//                          must be distinguished.
+//                          Every branch label in a
+//                          fingerprinted protocol must
+//                          have an explicit
+//                          specialization with an id
+//                          distinct from the protocol's
+//                          other labels; fingerprinting
+//                          a protocol with an
+//                          unassigned or duplicated
+//                          label id is a compile-time
+//                          error. Protocols that are
+//                          never fingerprinted (for
+//                          example in-memory sessions
+//                          from make_pair) need no
+//                          label ids.
 //   payload_tag<T>::value  identifies a payload type by
 //                          its wire encoding. Built in
 //                          for arithmetic types (kind and
@@ -72,10 +80,31 @@
 namespace parley {
 
 template <class L>
-struct label_id : std::integral_constant<std::uint64_t, 0> {};
+struct label_id : std::integral_constant<std::uint64_t, 0> {
+    // Present only on the primary template: fingerprint
+    // encoding rejects labels whose label_id still
+    // carries this marker (no explicit specialization).
+    static constexpr bool parley_label_id_unassigned = true;
+};
 
 template <class L>
 inline constexpr std::uint64_t label_id_v = label_id<L>::value;
+
+namespace detail {
+
+template <class L, class = void>
+struct label_id_unassigned : std::false_type {};
+
+template <class L>
+struct label_id_unassigned<
+    L, std::void_t<decltype(label_id<L>::parley_label_id_unassigned)>>
+    : std::true_type {};
+
+template <class L>
+inline constexpr bool label_id_assigned_v =
+    !label_id_unassigned<L>::value;
+
+}  // namespace detail
 
 namespace detail {
 
@@ -273,6 +302,109 @@ struct binder_list {};
 template <class L, class List>
 struct binder_index;
 
+template <class A, class B>
+struct label_list_concat;
+
+template <class... As, class... Bs>
+struct label_list_concat<binder_list<As...>, binder_list<Bs...>> {
+    using type = binder_list<As..., Bs...>;
+};
+
+// Branch labels occurring in a protocol, in walk order
+// (a label type may occur more than once).
+template <class P>
+struct fp_labels;
+
+template <class... Ps>
+struct fp_labels_concat;
+
+template <>
+struct fp_labels_concat<> {
+    using type = binder_list<>;
+};
+
+template <class H, class... Rest>
+struct fp_labels_concat<H, Rest...> {
+    using type = typename label_list_concat<
+        typename fp_labels<H>::type,
+        typename fp_labels_concat<Rest...>::type>::type;
+};
+
+template <>
+struct fp_labels<end> {
+    using type = binder_list<>;
+};
+
+template <class T, class C>
+struct fp_labels<send<T, C>> {
+    using type = typename fp_labels<C>::type;
+};
+
+template <class T, class C>
+struct fp_labels<recv<T, C>> {
+    using type = typename fp_labels<C>::type;
+};
+
+template <class L, class C>
+struct fp_labels<branch<L, C>> {
+    using type = typename label_list_concat<
+        binder_list<L>, typename fp_labels<C>::type>::type;
+};
+
+template <class... B>
+struct fp_labels<select<B...>> {
+    using type = typename fp_labels_concat<B...>::type;
+};
+
+template <class... B>
+struct fp_labels<offer<B...>> {
+    using type = typename fp_labels_concat<B...>::type;
+};
+
+template <class L, class B>
+struct fp_labels<rec<L, B>> {
+    using type = typename fp_labels<B>::type;
+};
+
+template <class L>
+struct fp_labels<var<L>> {
+    using type = binder_list<>;
+};
+
+// Distinct label types must carry distinct ids.
+// Unassigned labels are left to the per-branch
+// diagnostic so a missing specialization reports once,
+// as missing, rather than also as a duplicate of the
+// default 0.
+template <class L, class List>
+struct label_id_unique_in;
+
+template <class L>
+struct label_id_unique_in<L, binder_list<>> : std::true_type {};
+
+template <class L, class H, class... Rest>
+struct label_id_unique_in<L, binder_list<H, Rest...>>
+    : std::bool_constant<
+          (!label_id_assigned_v<L> || !label_id_assigned_v<H> ||
+           std::is_same_v<L, H> || label_id_v<L> != label_id_v<H>) &&
+          label_id_unique_in<L, binder_list<Rest...>>::value> {};
+
+template <class List>
+struct label_ids_distinct;
+
+template <>
+struct label_ids_distinct<binder_list<>> : std::true_type {};
+
+template <class H, class... Rest>
+struct label_ids_distinct<binder_list<H, Rest...>>
+    : std::bool_constant<
+          label_id_unique_in<H, binder_list<Rest...>>::value &&
+          label_ids_distinct<binder_list<Rest...>>::value> {};
+
+template <class List>
+inline constexpr bool label_ids_distinct_v =
+    label_ids_distinct<List>::value;
+
 template <class L>
 struct binder_index<L, binder_list<>>
     : std::integral_constant<std::uint32_t, 0xffffffffu> {};
@@ -328,6 +460,15 @@ struct branches_fp<Binders> {
 template <class Binders, class L, class C, class... Rest>
 struct branches_fp<Binders, branch<L, C>, Rest...> {
     static constexpr std::uint64_t value(std::uint64_t h) {
+        static_assert(
+            label_id_assigned_v<L>,
+            "parley: no label_id for this branch label; "
+            "fingerprinted protocols require an explicit "
+            "id per branch label — specialize "
+            "parley::label_id<L> with an id distinct from "
+            "the protocol's other labels (e.g. template "
+            "<> struct parley::label_id<MyLabel> : "
+            "std::integral_constant<std::uint64_t, 1> {})");
         return branches_fp<Binders, Rest...>::value(
             fingerprint_impl<C, Binders>::value(
                 fnv_mix_u64(h, label_id_v<L>)));
@@ -378,7 +519,15 @@ struct protocol_fingerprint
     : std::integral_constant<
           std::uint64_t,
           detail::fingerprint_impl<P, detail::binder_list<>>::value(
-              detail::fnv_offset)> {};
+              detail::fnv_offset)> {
+    static_assert(
+        detail::label_ids_distinct_v<
+            typename detail::fp_labels<P>::type>,
+        "parley: duplicate label_id in this protocol; "
+        "distinct branch labels must have distinct "
+        "label_id values — assign a unique id to each "
+        "label");
+};
 
 template <class P>
 inline constexpr std::uint64_t protocol_fingerprint_v =
