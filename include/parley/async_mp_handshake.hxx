@@ -522,10 +522,13 @@ class async_mp_negotiated_endpoint {
                   "parley: async_mp_negotiated_endpoint requires "
                   "a global_predecessor declaration; use "
                   "co_mp_handshake for single-generation sessions");
-    static_assert(std::is_same_v<typename G::roles_list,
-                                 typename pred::roles_list>,
+    static_assert(std::is_void_v<pred> ||
+                      std::is_same_v<typename G::roles_list,
+                                     typename pred::roles_list>,
                   "parley: negotiated generations require identical "
                   "roles lists");
+
+    static constexpr bool usable = !std::is_void_v<pred>;
 
 public:
     using global_protocol = G;
@@ -534,9 +537,12 @@ public:
     using transport_type = T;
     static constexpr std::size_t max_frame = MaxFrame;
 
-    using current_endpoint = async_mp_endpoint<G, Role, T, MaxFrame>;
-    using predecessor_endpoint =
-        async_mp_endpoint<pred, Role, T, MaxFrame>;
+    using current_endpoint =
+        std::conditional_t<usable, async_mp_endpoint<G, Role, T, MaxFrame>,
+                           async_mp_endpoint<G, Role, T, MaxFrame>>;
+    using predecessor_endpoint = std::conditional_t<
+        usable, async_mp_endpoint<pred, Role, T, MaxFrame>,
+        async_mp_endpoint<G, Role, T, MaxFrame>>;
 
     explicit async_mp_negotiated_endpoint(current_endpoint ep)
         : state_(std::move(ep)) {}
@@ -636,6 +642,11 @@ struct co_mp_negotiated_impl<G, Role, T, MaxFrame, false> {
         mp_handshake_valid_v<G, Role>,
         "parley: co_mp_negotiated_handshake<G, Role> requires a "
         "projectable global protocol with Role in its roles list");
+    static_assert(!mp_handshake_valid_v<G, Role> ||
+                      !std::is_void_v<global_predecessor_t<G>>,
+                  "parley: co_mp_negotiated_handshake requires a "
+                  "global_predecessor declaration; use "
+                  "co_mp_handshake for single-generation sessions");
 
     using endpoint_type = async_mp_endpoint<
         global<roles<Role>, gend>, Role, T, MaxFrame>;
@@ -679,10 +690,12 @@ auto co_mp_negotiated_handshake(T&& transport,
                                 cancellation_token token = {})
     -> task<result<typename detail::co_mp_negotiated_impl<
         G, Role, std::decay_t<T>, MaxFrame,
-        detail::mp_handshake_valid_v<G, Role>>::endpoint_type>> {
+        detail::mp_handshake_valid_v<G, Role> &&
+            !std::is_void_v<global_predecessor_t<G>>>::endpoint_type>> {
     using impl = detail::co_mp_negotiated_impl<
         G, Role, std::decay_t<T>, MaxFrame,
-        detail::mp_handshake_valid_v<G, Role>>;
+        detail::mp_handshake_valid_v<G, Role> &&
+            !std::is_void_v<global_predecessor_t<G>>>;
     return impl::run(std::forward<T>(transport), std::move(token));
 }
 

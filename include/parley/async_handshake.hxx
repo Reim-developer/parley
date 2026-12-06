@@ -388,14 +388,20 @@ class async_negotiated_endpoint {
                   "predecessor declaration; use co_handshake "
                   "for single-generation sessions");
 
+    static constexpr bool usable = !std::is_void_v<pred>;
+
 public:
     using protocol = P;
     using predecessor_protocol = pred;
     using transport_type = T;
     static constexpr std::size_t max_frame = MaxFrame;
 
-    using current_endpoint = async_endpoint<P, T, MaxFrame>;
-    using predecessor_endpoint = async_endpoint<pred, T, MaxFrame>;
+    using current_endpoint =
+        std::conditional_t<usable, async_endpoint<P, T, MaxFrame>,
+                           async_endpoint<end, T, MaxFrame>>;
+    using predecessor_endpoint =
+        std::conditional_t<usable, async_endpoint<pred, T, MaxFrame>,
+                           async_endpoint<end, T, MaxFrame>>;
 
     explicit async_negotiated_endpoint(current_endpoint ep)
         : state_(std::move(ep)) {}
@@ -500,9 +506,14 @@ struct co_negotiated_impl<P, T, MaxFrame, false> {
     static_assert(is_protocol_v<P>,
                   "parley: co_negotiated_handshake<P> requires a "
                   "protocol type");
-    static_assert(vars_bound_v<P>,
+    static_assert(!is_protocol_v<P> || vars_bound_v<P>,
                   "parley: protocol has an unbound var; every var<L> "
                   "must appear inside a rec<L, ...>");
+    static_assert(!is_protocol_v<P> ||
+                      !std::is_void_v<predecessor_t<P>>,
+                  "parley: co_negotiated_handshake requires a "
+                  "predecessor declaration; use co_handshake "
+                  "for single-generation sessions");
 
     using endpoint_type = async_endpoint<end, T, MaxFrame>;
 
@@ -543,11 +554,12 @@ auto co_negotiated_handshake(T&& transport,
                              cancellation_token token = {})
     -> task<result<typename detail::co_negotiated_impl<
         P, std::decay_t<T>, MaxFrame,
-        detail::is_protocol_v<P> &&
-            detail::vars_bound_v<P>>::endpoint_type>> {
+        detail::is_protocol_v<P> && detail::vars_bound_v<P> &&
+            !std::is_void_v<predecessor_t<P>>>::endpoint_type>> {
     using impl = detail::co_negotiated_impl<
         P, std::decay_t<T>, MaxFrame,
-        detail::is_protocol_v<P> && detail::vars_bound_v<P>>;
+        detail::is_protocol_v<P> && detail::vars_bound_v<P> &&
+            !std::is_void_v<predecessor_t<P>>>;
     return impl::run(std::forward<T>(transport), std::move(token));
 }
 

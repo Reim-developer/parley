@@ -324,7 +324,10 @@ parley_compile_fail_test(mp_handshake_width_predecessor
     "parley: multiparty protocols are not subtypes: the interaction mapping differs")
 parley_compile_fail_test(mp_negotiated_no_predecessor
     mp_negotiated_no_predecessor.cxx
-    "parley: mp_negotiated_endpoint requires a global_predecessor declaration")
+    "parley: mp_negotiated_handshake requires a global_predecessor declaration")
+parley_compile_fail_test(negotiated_no_predecessor
+    negotiated_no_predecessor.cxx
+    "parley: negotiated_handshake requires a predecessor declaration")
 parley_compile_fail_test(mp_handshake_invalid
     mp_handshake_invalid.cxx
     "parley: mp_handshake<G, Role> requires a projectable global protocol")
