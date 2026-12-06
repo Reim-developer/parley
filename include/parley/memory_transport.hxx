@@ -49,6 +49,7 @@ public:
         if (!state_) return false;
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
+            if (state_->closed[side_]) return false;
             state_->inbox[1 - side_].push(data, size);
         }
         state_->cv.notify_all();
