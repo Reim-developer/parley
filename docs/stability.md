@@ -1,6 +1,8 @@
 # Stability
 
-parley is pre-1.0. The stability contract for 0.x:
+parley is pre-1.0. This document states the stability
+contract that 1.0.0 will freeze. Until 1.0.0 is declared,
+the contract for 0.x is:
 
 - The public API may change between minor versions,
   including breaking changes. While the user base is small,
@@ -11,17 +13,159 @@ parley is pre-1.0. The stability contract for 0.x:
 - Within a minor version (patch releases), the API is
   stable and fixes are behavior-preserving except for
   genuine bug fixes.
-- The wire framing (4-byte little-endian length prefix,
-  branch index payloads) and the built-in codec encodings
-  are part of the compatibility surface: two parley
-  versions that frame differently cannot talk. Framing
-  changes, if ever needed, land only in minor releases and
-  are called out in the changelog.
+- 1.0.0 will be declared when the API is frozen and the
+  library has survived real use without serious bugs.
+  From 1.0.0, 1.x releases are additive only; breaking
+  changes require 2.0.0.
+
+## The 1.0.0 stability surface
+
+The following are the stability surface. From 1.0.0,
+1.x releases preserve them; breaking changes require
+2.0.0.
+
+### API surface
+
+Every public name documented in `docs/api.md`:
+
+- Protocol combinators: `send`, `recv`, `select`,
+  `offer`, `branch`, `rec`, `var`, `end`, `seq`,
+  `dual_t`.
+- Endpoints: `endpoint`, `received`, `offered`,
+  `handler`, `tagged_handler`, `overloaded`, `make_pair`,
+  and the endpoint operations `send`, `recv`, `select`,
+  `offer`, `match`, `coerce`, `alive`.
+- Loop driver: `loop`, `body`, `loop_body`, `again`,
+  `done`, `again_outcome`, `done_outcome`, `loop_outcome`.
+- Flow chains: `flow`, `mp_flow`, `flow_chain`,
+  `mp_flow_chain`, `flow_step` and their step operations.
+- Results and errors: `result`, `error`, `error_info`,
+  `to_string`, and the combinators `and_then`,
+  `transform`, `or_else`, `map_error`. `error`
+  enumerators are append-only: new values are added at
+  the end and existing values are never renumbered.
+- Codecs: `codec`, `struct_codec`, `memcpy_codec`, the
+  built-in codec encodings, and the field framing.
+- Subtyping and fingerprints: `is_subtype`,
+  `is_subtype_v`, `wire_compatible`, `wire_compatible_v`,
+  `payload_subtype`, `payload_subtype_v`,
+  `subtype_result_t`, `subtype_fail_kind`,
+  `subtype_failure`, `subtype_success`, `assert_subtype`,
+  `assert_wire_compatible`, `protocol_fingerprint`,
+  `protocol_fingerprint_v`, `label_id`, `label_id_v`,
+  `payload_tag`, `payload_tag_v`, `field_tags`.
+- Handshake: `handshake`, `handshake_as`, `predecessor`,
+  `predecessor_t`, `protocol_version`,
+  `protocol_version_v`.
+- Transports: `memory_transport`, `make_memory_pair`,
+  `recv_status`, `recv_outcome`, `default_max_frame`, and
+  the transport contracts (synchronous, asynchronous,
+  multiparty) stated in `docs/api.md`.
+- Multiparty: `global`, `roles`, `gmsg`, `gchoice`,
+  `gbranch`, `grec`, `gvar`, `gend`, `gseq`, `project_t`,
+  the local combinators `lsend`, `lrecv`, `lselect`,
+  `loffer`, `lbranch`, `lrec`, `lvar`, `lend`, `lseq`,
+  `mp_endpoint`, `mp_offered`, `mp_memory_hub`,
+  `mp_channel`, `make_mp_session`.
+- Async (C++20): `async_endpoint`, `async_mp_endpoint`,
+  `task`, `sync_wait`, `cancellation_source`,
+  `cancellation_token`, `cancellation_registration`,
+  `co_loop`, `co_body`, `co_loop_body`, `co_flow`,
+  `co_mp_flow`, `co_flow_chain`, `co_mp_flow_chain`,
+  `co_handshake`, `co_handshake_as`,
+  `async_memory_transport`, `async_memory_pair`,
+  `async_mp_memory_hub`, `async_mp_channel`,
+  `make_async_mp_session`, and the async operation
+  semantics (consumption, cancellation, lifetime) stated
+  in `docs/api.md`.
+- C++20 concepts: `protocol`, `transport`, `subtype_of`,
+  `wire_compatible_with`.
+- Version: `PARLEY_VERSION`, `PARLEY_VERSION_MAJOR`,
+  `PARLEY_VERSION_MINOR`, `PARLEY_VERSION_PATCH`,
+  `version_major`, `version_minor`, `version_patch`.
+
+### Wire surface
+
+- Frame format: 4-byte little-endian length prefix,
+  branch selections as 4-byte little-endian indices.
+- Built-in codec encodings and `struct_codec` field
+  framing, including field order.
+- The fingerprint encoding (canonical structural
+  encoding, payload tags, label ids): two parley
+  versions compute the same fingerprint for the same
+  protocol and tags.
+- The 22-byte hello format and the handshake acceptance
+  rule.
+
+### Behavioral guarantees
+
+- Protocol misuse fails to compile. Every curated
+  diagnostic is pinned by a compile-fail test; the
+  existence of a diagnostic for each misuse class is
+  guaranteed, its exact wording is not (see below).
+- Hostile or broken peers produce error values, never
+  undefined behavior: malformed frames, oversized length
+  prefixes, out-of-range branch indices, undecodable
+  payloads, and invalid handshake hellos are reported
+  through `error` / `error_info`.
+- Transports that violate their contract (byte counts
+  outside 1..requested, out-of-range status values,
+  synchronous throws at the async boundary) produce
+  `error::transport_error`. A transport that reports
+  success for bytes it never delivered violates the
+  contract in a way indistinguishable from a silent
+  peer; the receiving side then observes `peer_closed`
+  or `truncated_frame` when the channel closes.
+- Endpoint consumption semantics: a failed operation
+  consumes the endpoint except `error::would_block`
+  from a receive; operations on a consumed endpoint
+  return `error::invalid_state`.
+- Zero steady-state allocation: after warm-up, endpoint
+  operations over `memory_transport` perform no heap
+  allocation beyond what the message type itself owns.
+  This holds for plain, handshaked, and coerced
+  sessions and is pinned by tests.
+- Compile-time budget: representative translation
+  units compile within the budgets pinned in
+  `tests/compile_budget/` (roughly twice the measured
+  values at the time of pinning).
+- C++17 is the baseline for the core library and will
+  not be raised in 1.x. C++20 features are guarded
+  enhancements only. The async layer requires C++20
+  coroutines; including the async header under an older
+  standard is a compile-time error.
+
+## Explicitly not guaranteed
+
+- Anything in namespace `parley::detail`, and macros
+  named `PARLEY_DETAIL_*`.
+- Endpoint construction helpers that take `detail::`
+  types (for example `endpoint::adopt`): they exist
+  for the library's own machinery and may change in
+  any release.
+- The exact wording of `static_assert` diagnostics.
+  The misuse classes diagnosed and the requirement
+  that misuse fails to compile are guaranteed; the
+  message text may be reworded in any release.
+- Fingerprint values across major versions. Within
+  1.x the encoding is frozen; 2.0.0 may change it.
+- The step-list types inside flow chain types
+  (`flow_chain<EP, Steps, OrigEP>` and counterparts):
+  the chain type names and operations are surface, the
+  `Steps` representation is not.
+- Compile times beyond the pinned budgets, and
+  diagnostic quality of compiler-generated errors
+  outside the curated diagnostics.
+- The Asio example is example code only: the library
+  has no Asio dependency, and the example builds only
+  when `PARLEY_BUILD_ASIO_EXAMPLE` is enabled.
+- Multiparty subtyping is not provided; `mp_endpoint`
+  has no coercion operation.
 
 ## Protocol evolution
 
 The supported evolution path is protocol subtyping with
-the version handshake (0.5.0):
+the version handshake:
 
 - A new protocol generation `P` declares the previous
   generation through `predecessor<P>`; the declaration
@@ -34,13 +178,6 @@ the version handshake (0.5.0):
   the predecessor's compat fingerprint, so a newer peer
   interoperates with an older one and a mismatched peer
   fails with `error::protocol_mismatch`.
-- The fingerprint encoding (canonical structural
-  encoding, payload tags, label ids) and the 22-byte
-  hello format are part of the wire compatibility
-  surface: two parley versions compute the same
-  fingerprint for the same protocol and tags. Encoding
-  changes, if ever needed, land only in minor releases
-  and are called out in the changelog.
 
 Branch order remains part of the wire format of a
 protocol: a branch selection travels as the branch's
@@ -61,35 +198,3 @@ the stream. The same rule applies to `struct_codec` field
 order and to the field order of composite codecs: fields
 are positional, and compatible evolution appends fields
 only when both peers decode the extended form.
-- C++17 is the baseline and will not be raised in 0.x.
-  C++20 features are guarded enhancements only.
-- The async layer requires C++20 coroutines. The core
-  library remains C++17; including the async header
-  under an older standard is a compile-time error. The
-  async transport contract (operations, exactly-once
-  completion, optional `abort()`), the cancellation
-  semantics, and the lifetime contract in
-  `docs/api.md` are part of the compatibility surface.
-- The flow chains (`flow`, `mp_flow`, `co_flow`,
-  `co_mp_flow`) and the `result` combinators
-  (`and_then`, `transform`, `or_else`, `map_error`)
-  are part of the public API surface.
-- The Asio example is example code only: the library
-  has no Asio dependency, and the example builds only
-  when `PARLEY_BUILD_ASIO_EXAMPLE` is enabled.
-- `error` enumerators are append-only: new values are
-  added at the end and existing values are never
-  renumbered. `error::cancelled` was added in 0.3.0;
-  `error::protocol_mismatch` was added in 0.5.0.
-- The subtyping traits (`is_subtype_v`,
-  `wire_compatible_v`, `payload_subtype`), endpoint
-  coercion, protocol fingerprints (`protocol_fingerprint_v`,
-  `label_id`, `payload_tag`), and the handshake
-  (`handshake`, `handshake_as`, `co_handshake`,
-  `co_handshake_as`, `predecessor`, `protocol_version`)
-  are part of the public API surface from 0.5.0.
-
-1.0.0 will be declared when the API is frozen and the
-library has survived real use without serious bugs. From
-1.0.0, 1.x releases are additive only; breaking changes
-require 2.0.0.

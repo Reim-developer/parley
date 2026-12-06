@@ -73,6 +73,8 @@ a receive operation: the endpoint is not consumed, its
 protocol state is unchanged, and the operation may be
 retried on the same endpoint object. Calling an operation
 on a consumed endpoint returns `error::invalid_state`.
+`alive()` reports whether the endpoint is unconsumed;
+it is the only operation valid on a consumed endpoint.
 
 - `send(msg) &&` → `result<endpoint<Next>>`. The argument
   must be constructible to the type the protocol's next
@@ -95,7 +97,8 @@ on a consumed endpoint returns `error::invalid_state`.
   compile-time error naming the problem. Handlers
   returning `result<U>` are flattened: `match` returns
   `result<U>` and handler errors propagate. Tagged
-  handlers `parley::handler<Label>(fn)` may be passed
+  handlers `parley::handler<Label>(fn)` (type
+  `parley::tagged_handler<Label, Fn>`) may be passed
   instead of a visitor; `fn` receives the branch endpoint.
   `parley::overloaded` builds an overload set from
   lambdas. In a loop body, handlers may instead return a
@@ -142,12 +145,15 @@ with O(1) stack. `body` is called with the endpoint at the
 loop state and returns `result<loop_outcome<EP, R>>`, built
 with `parley::again(next_ep)` to continue or
 `parley::done(value)` to finish; `loop` returns
-`result<R>`. `loop_outcome<EP, R>` unifies the branch
+`result<R>`. `again` returns `again_outcome<EP>` and
+`done` returns `done_outcome<R>`; both convert to
+`loop_outcome<EP, R>`. `loop_outcome<EP, R>` unifies the branch
 return types of a `match` inside the body. The driver is a
 single loop; the endpoint type after each iteration is the
 loop state again.
 
-`parley::body<R>(lambda)` wraps a loop body so the lambda
+`parley::body<R>(lambda)` (type `parley::loop_body<R, F>`)
+wraps a loop body so the lambda
 needs no trailing return type: the endpoint type is
 deduced, and the lambda's return value may be `again(...)`,
 `done(value)`, an `error` or `error_info`,
@@ -174,7 +180,9 @@ auto r = parley::loop(
 
 ### Flow chains
 
-`parley::flow(ep)` returns a chain over a binary endpoint.
+`parley::flow(ep)` returns a chain over a binary endpoint
+(type `parley::flow_chain<EP, Steps, OrigEP>`; the step
+list is an implementation detail of the type).
 Each step performs one endpoint operation and returns the
 chain in the next protocol state; a runtime failure is
 recorded in the chain and later steps do not run. Chains
@@ -214,7 +222,8 @@ retryable and failed states through unchanged.
 retryable step becomes the `would_block` error and the
 retained endpoint is dropped.
 
-`parley::mp_flow(ep)` is the multiparty chain, with
+`parley::mp_flow(ep)` (type `parley::mp_flow_chain<EP,
+Steps, OrigEP>`) is the multiparty chain, with
 `send_to(Role{}, msg)`, `recv_from(Role{})`,
 `recv_then(Role{}, fn)`, `select(Label{})`, `match`, and
 `done()`. Role and label arguments are values; the
@@ -315,7 +324,11 @@ Encodings that are bit-identical but reinterpret values
 (`std::int32_t` / `std::uint32_t`) are not wire subtypes
 by default. A user specialization of `payload_subtype`
 asserts the wire property for a pair; the library cannot
-verify user specializations.
+verify user specializations. `payload_subtype_v<T, U>`
+is the boolean form. The trait form is
+`parley::is_subtype<P, Q>` / `parley::wire_compatible<P,
+Q>`, with `is_subtype_v` / `wire_compatible_v` the
+boolean forms.
 
 `parley::wire_compatible_v<P, Q>` strengthens subtyping
 with branch-index alignment: shared labels carry the
@@ -332,7 +345,16 @@ offered, offer branch missing, index mismatch, depth
 budget exceeded); the failing subterms and label appear
 in the instantiation context.
 `parley::subtype_result_t<P, Q>` exposes the failure
-record programmatically. Under C++20, `subtype_of` and
+record programmatically: `parley::subtype_success` when
+the check holds, otherwise `parley::subtype_failure<Kind,
+P, Q, Label>` with `::kind` a `parley::subtype_fail_kind`
+(`none`, `head_mismatch`, `payload_mismatch`,
+`select_extra_label`, `offer_missing_label`,
+`index_mismatch`, `depth_exceeded`), `::lhs` / `::rhs`
+the failing subterms, and `::label` the branch label
+involved where one applies. The check bounds assumed
+state pairs at 128; exceeding the budget yields
+`depth_exceeded`. Under C++20, `subtype_of` and
 `wire_compatible_with` concepts mirror the traits.
 
 Subtyping applies to binary protocols. Multiparty
@@ -382,12 +404,14 @@ alpha-renamed protocols fingerprint equally.
 
 Customization points:
 
-- `parley::label_id<L>::value` distinguishes branch
+- `parley::label_id<L>::value` (boolean form
+  `parley::label_id_v<L>`) distinguishes branch
   labels. The default is 0 for every label: protocols
   differing only in label identity then fingerprint
   equally. Assign distinct ids to labels that must be
   distinguished.
-- `parley::payload_tag<T>::value` identifies a payload
+- `parley::payload_tag<T>::value` (form
+  `parley::payload_tag_v<T>`) identifies a payload
   type by its wire encoding. Built in for arithmetic
   types (kind and width), enums (underlying tag mixed
   with `0xe0`), `std::string`, `std::vector<T>`,
@@ -420,13 +444,15 @@ Acceptance: the peer's fingerprint or compat fingerprint
 equals `protocol_fingerprint_v<dual_t<Q>>` for `Q` the
 local protocol or its declared predecessor.
 
-- `parley::predecessor<P>::type` declares the previous
+- `parley::predecessor<P>::type` (alias
+  `parley::predecessor_t<P>`) declares the previous
   generation of `P`. `P` must be a subtype of its
   predecessor; the declaration is checked at compile
   time. The compat fingerprint is the predecessor's
   fingerprint. The older side of a version skew needs no
   knowledge of the newer protocol.
-- `parley::protocol_version<P>::value` (default 1) is
+- `parley::protocol_version<P>::value` (form
+  `parley::protocol_version_v<P>`, default 1) is
   carried in the hello for diagnostics; acceptance is
   fingerprint-based.
 - `parley::handshake_as<P, Q>(transport)` declares `Q`
@@ -814,13 +840,15 @@ checked at compile time with the same diagnostics.
 `co_loop(ep, body)` drives a recursive async endpoint:
 `body(endpoint)` returns
 `task<result<loop_outcome<EP, R>>>`, and `co_loop`
-returns `task<result<R>>`. `co_body<R>(lambda)` wraps a
+returns `task<result<R>>`. `co_body<R>(lambda)` (type
+`parley::co_loop_body<R, F>`) wraps a
 coroutine lambda returning a loop-shaped `task<U>` and
 converts its result, as `body<R>` does synchronously.
 
 ### Flow chains
 
-`parley::co_flow(ep)` starts a chain of async
+`parley::co_flow(ep)` (type `parley::co_flow_chain<EP,
+Steps, OrigEP>`) starts a chain of async
 operations written as one expression. Each step awaits
 the previous step's result and runs its operation only
 on success: the first failure short-circuits the chain
@@ -871,7 +899,8 @@ may await. Measured over the in-memory transport, a
 three-step chain costs about one extra allocation per
 round trip over the raw operations.
 
-`parley::co_mp_flow(ep[, token])` is the multiparty
+`parley::co_mp_flow(ep[, token])` (type
+`parley::co_mp_flow_chain<EP, Steps, OrigEP>`) is the multiparty
 chain, with `send_to(Role{}, msg)` / `send_to<To>(msg)`,
 `recv_from(Role{})` / `recv_from<From>()`,
 `recv_then(Role{}, fn)`, `select(Label{})` /
@@ -883,7 +912,12 @@ same semantics.
 `cancellation_source` cancels its `cancellation_token`s.
 Tokens are passed per operation; a default-constructed
 token never cancels. `cancel()` is thread-safe and may
-run on any thread.
+run on any thread. `cancellation_registration(token, fn)`
+registers a callback: destroying the registration (or
+calling `reset()`) unregisters it; a callback
+registered on an already-cancelled token runs
+immediately. Registered callbacks run outside the
+internal lock.
 
 Cancelling an operation fails it with `error::cancelled`
 (`error_info{cancelled, 0, 0}`) and consumes the
@@ -1015,6 +1049,9 @@ requires C++20.
 
 ## Version
 
-`PARLEY_VERSION` / `parley::version_major` etc. in
-`version.hxx`. 0.x stability posture: see
+`version.hxx` provides the macros `PARLEY_VERSION`,
+`PARLEY_VERSION_MAJOR`, `PARLEY_VERSION_MINOR`, and
+`PARLEY_VERSION_PATCH`, and the constants
+`parley::version_major`, `parley::version_minor`, and
+`parley::version_patch`. Stability posture: see
 `docs/stability.md`.
