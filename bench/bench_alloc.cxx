@@ -30,7 +30,9 @@ namespace {
 
 bool parley_str_rounds(std::size_t size, std::size_t rounds,
                        std::uint64_t& sink) {
-    auto [a, b] = parley::make_pair<str_proto>();
+    auto pair = parley::make_pair<str_proto>();
+    auto& a = pair.first;
+    auto& b = pair.second;
     std::string payload = make_payload(size);
     auto run = [&](std::uint64_t seq0, std::size_t n, bool accumulate) {
         for (std::size_t i = 0; i < n; ++i) {
@@ -62,7 +64,9 @@ bool parley_str_rounds(std::size_t size, std::size_t rounds,
 }
 
 bool parley_fixed_rounds(std::size_t rounds, std::uint64_t& sink) {
-    auto [a, b] = parley::make_pair<fixed_proto>();
+    auto pair = parley::make_pair<fixed_proto>();
+    auto& a = pair.first;
+    auto& b = pair.second;
     auto run = [&](std::uint32_t seq0, std::size_t n, bool accumulate) {
         for (std::size_t i = 0; i < n; ++i) {
             const std::uint32_t seq = seq0 + static_cast<std::uint32_t>(i);
@@ -92,7 +96,9 @@ bool parley_fixed_rounds(std::size_t rounds, std::uint64_t& sink) {
 
 bool baseline_rounds(std::size_t size, std::size_t rounds,
                      std::uint64_t& sink) {
-    auto [client, server] = make_pipe_pair();
+    auto pipes = make_pipe_pair();
+    auto& client = pipes.first;
+    auto& server = pipes.second;
     std::vector<std::uint8_t> payload(size);
     for (std::size_t j = 8; j < size; ++j)
         payload[j] = static_cast<std::uint8_t>((j * 31 + 7) & 0xff);
