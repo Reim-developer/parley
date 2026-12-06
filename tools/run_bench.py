@@ -67,8 +67,9 @@ def compiler_info(build_dir):
         pass
     version = "unknown"
     if compiler != "unknown":
-        version = capture([compiler, "--version"]).splitlines()[0] \
-            if capture([compiler, "--version"]) else "unknown"
+        out = capture([compiler, "--version"])
+        if out:
+            version = out.splitlines()[0]
     return compiler, version
 
 
