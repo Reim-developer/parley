@@ -29,6 +29,7 @@ add_executable(parley_tests
     tests/test_codec.cxx
     tests/test_errors.cxx
     tests/test_alloc.cxx
+    tests/alloc_hook.cxx
     tests/test_loop.cxx
     tests/test_global.cxx
     tests/test_local.cxx
@@ -88,7 +89,8 @@ gtest_discover_tests(parley_tests)
 file(GLOB PARLEY_REGRESSION_FILES LIST_DIRECTORIES false
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/regressions/*.cxx")
 if(PARLEY_REGRESSION_FILES)
-    add_executable(parley_regressions ${PARLEY_REGRESSION_FILES})
+    add_executable(parley_regressions ${PARLEY_REGRESSION_FILES}
+        tests/alloc_hook.cxx)
     target_link_libraries(parley_regressions PRIVATE parley
         GTest::gtest_main Threads::Threads)
     parley_apply_warnings(parley_regressions)

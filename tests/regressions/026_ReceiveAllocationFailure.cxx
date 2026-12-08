@@ -26,12 +26,12 @@
 // error::transport_error. Allocation failure is an
 // error value on every receive path.
 //
-// The injection replaces the global operator new in
-// this test binary and fails allocations at or above
-// 256 KiB while armed. Sanitizer builds own the
+// The injection uses the shared allocation hook in
+// tests/alloc_hook.cxx and fails allocations at or
+// above 256 KiB while armed. Sanitizer builds own the
 // allocator, so the injection (and these tests) are
-// disabled there, as in tests/test_alloc.cxx; the
-// teeth are verified in the plain build.
+// disabled there; the teeth are verified in the plain
+// build.
 #include <parley/parley.hxx>
 #if __cplusplus >= 202002L
 #include <parley/async.hxx>
@@ -40,63 +40,32 @@
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
-#include <cstdlib>
 #include <cstring>
-#include <new>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define PARLEY_TEST_ALLOC_INJECTION 0
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define PARLEY_TEST_ALLOC_INJECTION 0
-#else
-#define PARLEY_TEST_ALLOC_INJECTION 1
-#endif
-#else
-#define PARLEY_TEST_ALLOC_INJECTION 1
-#endif
+#include "../alloc_hook.hxx"
 
 namespace {
 
-std::atomic<bool> g_fail_large_allocs{false};
 [[maybe_unused]] constexpr std::size_t fail_threshold = 256 * 1024;
 
 struct alloc_failure_guard {
     alloc_failure_guard() {
-        g_fail_large_allocs.store(true, std::memory_order_relaxed);
+        parley_test::fail_threshold.store(fail_threshold,
+                                          std::memory_order_relaxed);
     }
     ~alloc_failure_guard() {
-        g_fail_large_allocs.store(false, std::memory_order_relaxed);
+        parley_test::fail_threshold.store(
+            std::numeric_limits<std::size_t>::max(),
+            std::memory_order_relaxed);
     }
 };
 
 }  // namespace
-
-#if PARLEY_TEST_ALLOC_INJECTION
-void* operator new(std::size_t n) {
-    if (g_fail_large_allocs.load(std::memory_order_relaxed) &&
-        n >= fail_threshold) {
-        throw std::bad_alloc();
-    }
-    void* p = std::malloc(n);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
-#endif
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-#endif
 
 namespace {
 
@@ -133,7 +102,7 @@ struct scripted_transport {
 }  // namespace
 
 TEST(Regression026, StringDecodeAllocationFailureIsErrorValue) {
-#if !PARLEY_TEST_ALLOC_INJECTION
+#if !PARLEY_TEST_ALLOC_HOOK
     GTEST_SKIP() << "allocation injection unavailable under sanitizers";
 #else
     const auto payload = big_payload();
@@ -152,7 +121,7 @@ TEST(Regression026, StringDecodeAllocationFailureIsErrorValue) {
 }
 
 TEST(Regression026, ByteStringDecodeAllocationFailureIsErrorValue) {
-#if !PARLEY_TEST_ALLOC_INJECTION
+#if !PARLEY_TEST_ALLOC_HOOK
     GTEST_SKIP() << "allocation injection unavailable under sanitizers";
 #else
     const auto payload = big_payload();
@@ -171,7 +140,7 @@ TEST(Regression026, ByteStringDecodeAllocationFailureIsErrorValue) {
 }
 
 TEST(Regression026, FrameBufferAllocationFailureIsErrorValue) {
-#if !PARLEY_TEST_ALLOC_INJECTION
+#if !PARLEY_TEST_ALLOC_HOOK
     GTEST_SKIP() << "allocation injection unavailable under sanitizers";
 #else
     scripted_transport t{big_frame()};
@@ -231,7 +200,7 @@ struct async_scripted_transport {
 }  // namespace
 
 TEST(Regression026, AsyncPayloadAllocationFailureIsErrorValue) {
-#if !PARLEY_TEST_ALLOC_INJECTION
+#if !PARLEY_TEST_ALLOC_HOOK
     GTEST_SKIP() << "allocation injection unavailable under sanitizers";
 #else
     async_scripted_transport t{big_frame()};

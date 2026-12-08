@@ -31,6 +31,8 @@ cc_library(
 cc_test(
     name = "parley_tests",
     srcs = [
+        "tests/alloc_hook.cxx",
+        "tests/alloc_hook.hxx",
         "tests/test_alloc.cxx",
         "tests/test_codec.cxx",
         "tests/test_endpoint.cxx",

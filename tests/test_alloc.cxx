@@ -19,47 +19,13 @@
 
 #include <gtest/gtest.h>
 
-namespace {
+#include "alloc_hook.hxx"
 
-std::atomic<std::size_t> g_allocs{0};
-
-}  // namespace
-
-// Counting replaces the global operator new. Under
-// AddressSanitizer or ThreadSanitizer the sanitizer owns
-// the allocator, so the replacement is disabled and the
-// tests run their round trips without the count
-// assertion.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define PARLEY_TEST_ALLOC_COUNTING 0
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define PARLEY_TEST_ALLOC_COUNTING 0
-#else
-#define PARLEY_TEST_ALLOC_COUNTING 1
-#endif
-#else
-#define PARLEY_TEST_ALLOC_COUNTING 1
-#endif
-
-#if PARLEY_TEST_ALLOC_COUNTING
-void* operator new(std::size_t n) {
-    g_allocs.fetch_add(1, std::memory_order_relaxed);
-    void* p = std::malloc(n);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
-#endif
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-#endif
+// Allocation counting comes from the shared hook in
+// alloc_hook.cxx: under AddressSanitizer or
+// ThreadSanitizer the sanitizer owns the allocator, so
+// the replacement is disabled and the tests run their
+// round trips without the count assertion.
 
 namespace {
 
@@ -122,10 +88,10 @@ TEST(Alloc, FixedSizeRoundTripsDoNotAllocate) {
         ok = e2.has_value();
     }
     ASSERT_TRUE(ok);
-    g_allocs.store(0, std::memory_order_relaxed);
+    parley_test::alloc_count.store(0, std::memory_order_relaxed);
     ASSERT_TRUE(round_trips(std::move(e), std::move(f), 1000, M{1}, M{2}));
-#if PARLEY_TEST_ALLOC_COUNTING
-    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#if PARLEY_TEST_ALLOC_HOOK
+    EXPECT_EQ(parley_test::alloc_count.load(std::memory_order_relaxed), 0u);
 #endif
 }
 
@@ -145,11 +111,11 @@ TEST(Alloc, StringRoundTripsDoNotAllocate) {
         ok = c2.has_value();
     }
     ASSERT_TRUE(ok);
-    g_allocs.store(0, std::memory_order_relaxed);
+    parley_test::alloc_count.store(0, std::memory_order_relaxed);
     ASSERT_TRUE(round_trips(std::move(c), std::move(d), 1000,
                             std::string("ping"), std::string("pong")));
-#if PARLEY_TEST_ALLOC_COUNTING
-    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#if PARLEY_TEST_ALLOC_HOOK
+    EXPECT_EQ(parley_test::alloc_count.load(std::memory_order_relaxed), 0u);
 #endif
 }
 
@@ -196,12 +162,12 @@ TEST(Alloc, FlowChainRoundTripsAllocateNothingAfterWarmup) {
     });
     auto warmed = run_client(std::move(c), 10);
     ASSERT_TRUE(warmed.has_value());
-    g_allocs.store(0, std::memory_order_relaxed);
+    parley_test::alloc_count.store(0, std::memory_order_relaxed);
     auto counted = run_client(std::move(warmed).value(), 1000);
     server.join();
     ASSERT_TRUE(counted.has_value());
-#if PARLEY_TEST_ALLOC_COUNTING
-    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#if PARLEY_TEST_ALLOC_HOOK
+    EXPECT_EQ(parley_test::alloc_count.load(std::memory_order_relaxed), 0u);
 #endif
 }
 
@@ -255,12 +221,12 @@ std::size_t measure_async_allocs(bool flow, int rounds) {
     auto [server, client] = parley::async_memory_pair<fixed_proto>();
     auto server_task = alloc_async_server(std::move(server), rounds);
     server_task.start();
-    g_allocs.store(0, std::memory_order_relaxed);
+    parley_test::alloc_count.store(0, std::memory_order_relaxed);
     auto r = flow ? parley::sync_wait(
                         alloc_async_flow_client(std::move(client), rounds))
                   : parley::sync_wait(
                         alloc_async_raw_client(std::move(client), rounds));
-    std::size_t n = g_allocs.load(std::memory_order_relaxed);
+    std::size_t n = parley_test::alloc_count.load(std::memory_order_relaxed);
     EXPECT_TRUE(r) << parley::to_string(r.error());
     return n;
 }
@@ -270,7 +236,7 @@ TEST(Alloc, AsyncFlowChainDeltaBounded) {
     measure_async_allocs(true, 2);
     const std::size_t raw = measure_async_allocs(false, 10);
     const std::size_t flow = measure_async_allocs(true, 10);
-#if PARLEY_TEST_ALLOC_COUNTING
+#if PARLEY_TEST_ALLOC_HOOK
     EXPECT_LE(flow - raw, 30u);
 #else
     (void)raw;
@@ -299,10 +265,10 @@ TEST(Alloc, CoerceAllocatesNothing) {
     auto transports = parley::make_memory_pair();
     auto ep = parley::endpoint<narrow_loop, parley::memory_transport>(
         std::move(transports.first));
-    g_allocs.store(0, std::memory_order_relaxed);
+    parley_test::alloc_count.store(0, std::memory_order_relaxed);
     auto coerced = std::move(ep).template coerce<wide_loop>();
-#if PARLEY_TEST_ALLOC_COUNTING
-    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#if PARLEY_TEST_ALLOC_HOOK
+    EXPECT_EQ(parley_test::alloc_count.load(std::memory_order_relaxed), 0u);
 #endif
     EXPECT_TRUE(coerced.alive());
 }
@@ -368,10 +334,10 @@ TEST(Alloc, HandshakeSteadyStateAllocatesNothing) {
         d = std::move(d2).value();
         ASSERT_TRUE(c2.has_value());
     }
-    g_allocs.store(0, std::memory_order_relaxed);
+    parley_test::alloc_count.store(0, std::memory_order_relaxed);
     ASSERT_TRUE(round_trips(std::move(c), std::move(d), 1000, M{1},
                             M{2}));
-#if PARLEY_TEST_ALLOC_COUNTING
-    EXPECT_EQ(g_allocs.load(std::memory_order_relaxed), 0u);
+#if PARLEY_TEST_ALLOC_HOOK
+    EXPECT_EQ(parley_test::alloc_count.load(std::memory_order_relaxed), 0u);
 #endif
 }

@@ -39,7 +39,8 @@ if has_config("tests") then
         -- The test binary is built as C++20 so it also
         -- covers the async (coroutine) tests.
         set_languages("c++20")
-        add_files("tests/test_alloc.cxx", "tests/test_async.cxx",
+        add_files("tests/alloc_hook.cxx", "tests/test_alloc.cxx",
+                  "tests/test_async.cxx",
                   "tests/test_async_flow.cxx",
                   "tests/test_async_handshake.cxx",
                   "tests/test_async_mp.cxx",

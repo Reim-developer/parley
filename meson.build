@@ -32,6 +32,7 @@ if get_option('tests')
   threads_dep = dependency('threads')
 
   parley_test_sources = files(
+    'tests/alloc_hook.cxx',
     'tests/test_alloc.cxx',
     'tests/test_codec.cxx',
     'tests/test_endpoint.cxx',
