@@ -19,12 +19,14 @@ compile-time errors.
 CMake 3.16 or later:
 
 ```cmake
-find_package(parley 0.8 REQUIRED)
+find_package(parley 1.0 REQUIRED)
 target_link_libraries(your_target PRIVATE parley::parley)
 ```
 
-The package config uses SameMinorVersion compatibility:
-`find_package(parley 0.8)` accepts 0.8.x and rejects 0.9.
+The package config uses SameMajorVersion compatibility:
+`find_package(parley 1.0)` accepts any 1.x release and
+rejects 2.0. The 1.x line is additive only, so a newer
+1.x package satisfies an older 1.x request.
 The `parley::parley` target propagates the C++17
 requirement to consumers.
 
@@ -368,8 +370,9 @@ may be retried with a smaller payload.
 
 ## Compiler support
 
-CI covers gcc, clang, and MSVC on C++17, C++20, and
-C++23, plus an ASan+UBSan configuration. Diagnostics for
+CI covers gcc and clang on C++17, C++20, and C++23,
+MSVC on C++17 and C++20, and macOS clang on C++17 and
+C++20, plus an ASan+UBSan configuration. Diagnostics for
 protocol misuse are `static_assert`-based on every
 standard and are verified by compile-fail tests that
 assert both rejection and diagnostic text.

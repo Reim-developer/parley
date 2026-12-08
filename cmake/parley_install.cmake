@@ -25,8 +25,15 @@ configure_package_config_file(
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/parleyConfigVersion.cmake
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMinorVersion)
+    COMPATIBILITY SameMajorVersion)
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/parleyConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/parleyConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/parley)
+
+# Apache-2.0 section 4(d): recipients of the installed
+# package must receive the attribution notices.
+install(FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
+    ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/parley)
