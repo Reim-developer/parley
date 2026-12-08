@@ -9,7 +9,7 @@
 # which remain CMake-only.
 
 project('parley', 'cpp',
-  version: '1.0.0',
+  version: '1.0.1',
   license: 'Apache-2.0',
   default_options: ['cpp_std=c++17', 'warning_level=2'])
 

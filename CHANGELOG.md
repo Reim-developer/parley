@@ -1,5 +1,75 @@
 # Changelog
 
+## 1.0.1
+
+Bug-fix release from a post-1.0.0 adversarial audit of
+the hostile-peer surface. No API additions; the wire
+format, framing, codec encodings, and both hello
+formats are unchanged. One fingerprint value changes
+as a bug fix (see Fixed).
+
+### Fixed
+
+- Async multiparty `co_select` with an empty recipient
+  set read out of bounds. Projection yields
+  `lselect<roles<>, ...>` when no non-selector role
+  needs notification; the async send driver indexed
+  its peer list unchecked and read `send_peers[0]` on
+  an empty vector instead of completing the selection
+  (regression 022).
+- The synchronous multiparty handshake accepted
+  out-of-range receive byte counts. A transport
+  reporting `{bytes, 0}` looped the hello exchange
+  forever, and an overcount parsed a hello from an
+  unfilled buffer. Both now yield
+  `error::transport_error`, matching the frame reader
+  and the async handshake (regression 023).
+- Recursive codec decode had no depth budget. A
+  hostile payload nested through a recursive message
+  type (`struct Node { std::vector<Node> children; }`)
+  recursed once per nesting level and overflowed the
+  stack instead of returning `error::decode_failed`.
+  The built-in composite codecs now reject payloads
+  nested deeper than 128 composite levels, which also
+  bounds the destruction depth of accepted values
+  (regression 024).
+- `payload_tag<std::vector<std::uint8_t>>` collided
+  with `payload_tag<std::vector<char>>`: the element
+  arithmetic tag assigns one kind to `char`,
+  `signed char`, and `unsigned char`, although
+  `vector<uint8_t>` encodes as raw bytes and
+  `vector<char>` as a count plus framed elements.
+  Protocols differing only in that payload shared a
+  fingerprint and handshaked as each other.
+  `vector<uint8_t>` payloads now carry a distinct
+  tag; fingerprints of protocols using them change.
+  The previous values claimed two different encodings
+  were one, so this is a bug fix under the patch
+  policy in `docs/stability.md`. Peers on 1.0.0 and
+  1.0.1 interoperate except where a protocol uses a
+  `vector<uint8_t>` payload (directly or as a struct
+  field); those protocols must upgrade both sides
+  (regression 025).
+- Allocation failure on receive paths escaped as
+  `std::bad_alloc`: the frame reader's buffer resize,
+  the `std::string` and `std::vector<std::uint8_t>`
+  decoders, and the async receive driver's payload
+  resize inside a transport completion. Receive-path
+  allocation failure is now an error value throughout
+  (`error::transport_error` for frame assembly,
+  `error::decode_failed` for decoding), including
+  allocation failure inside user codecs reached
+  through the built-in field decoding (regression
+  026).
+- The installed-package example in the README
+  requested parley 0.8, and the CI coverage statement
+  claimed MSVC on C++23; both now state the current
+  facts. The CMake package version compatibility is
+  SameMajorVersion (was SameMinorVersion), matching
+  the additive-only 1.x line, and the install rules
+  install `LICENSE` and `NOTICE` alongside the
+  package config.
+
 ## 1.0.0
 
 1.0.0 freezes the API and wire surface that 0.9.0

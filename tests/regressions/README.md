@@ -11,4 +11,4 @@ All cases aggregate into the single `parley_regressions`
 test target. The directory is globbed at configure time, so
 adding a case needs only the new file.
 
-Next regression number: 006.
+Next regression number: 027.

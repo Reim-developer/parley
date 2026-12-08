@@ -133,7 +133,11 @@ Every public name documented in `docs/api.md`:
   undefined behavior: malformed frames, oversized length
   prefixes, out-of-range branch indices, undecodable
   payloads, and invalid handshake hellos are reported
-  through `error` / `error_info`.
+  through `error` / `error_info`. Payloads nested
+  deeper than 128 composite codec levels are rejected
+  with `error::decode_failed`, and allocation failure
+  on a receive path is reported as an error value
+  rather than escaping as an exception.
 - Transports that violate their contract (byte counts
   outside 1..requested, out-of-range status values,
   synchronous throws at the async boundary) produce
