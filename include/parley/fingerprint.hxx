@@ -189,6 +189,17 @@ struct payload_tag<std::string>
     : std::integral_constant<std::uint64_t,
                              detail::tag_mix(0x737472ull, 0)> {};
 
+// std::vector<std::uint8_t> encodes as raw bytes, unlike
+// the generic vector codec (count plus framed elements),
+// so it carries a distinct tag: the arithmetic tag of
+// uint8_t equals char's, and the generic vector tag
+// would collide with vector<char> although the wire
+// encodings differ.
+template <>
+struct payload_tag<std::vector<std::uint8_t>>
+    : std::integral_constant<std::uint64_t,
+                             detail::tag_mix(0x62797465ull, 0)> {};
+
 template <class T>
 struct payload_tag<std::vector<T>>
     : std::integral_constant<std::uint64_t,
