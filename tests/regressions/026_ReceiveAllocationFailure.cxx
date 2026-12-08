@@ -115,6 +115,16 @@ TEST(Regression026, StringDecodeAllocationFailureIsErrorValue) {
     } catch (const std::bad_alloc&) {
         FAIL() << "bad_alloc escaped string decode";
     }
+    // Observe the contents on the success path: an
+    // optimizer that can prove the decoded bytes are
+    // never read may elide the allocation outright
+    // (Clang 21 does), and then no failure is injected.
+    if (decoded.has_value()) {
+        EXPECT_EQ(decoded.value().size(), payload.size());
+        EXPECT_EQ(std::memcmp(decoded.value().data(), payload.data(),
+                              payload.size()),
+                  0);
+    }
     ASSERT_FALSE(decoded.has_value());
     EXPECT_EQ(decoded.error(), parley::error::decode_failed);
 #endif
@@ -133,6 +143,12 @@ TEST(Regression026, ByteStringDecodeAllocationFailureIsErrorValue) {
             payload.data(), payload.size());
     } catch (const std::bad_alloc&) {
         FAIL() << "bad_alloc escaped byte-string decode";
+    }
+    if (decoded.has_value()) {
+        EXPECT_EQ(decoded.value().size(), payload.size());
+        EXPECT_EQ(std::memcmp(decoded.value().data(), payload.data(),
+                              payload.size()),
+                  0);
     }
     ASSERT_FALSE(decoded.has_value());
     EXPECT_EQ(decoded.error(), parley::error::decode_failed);
@@ -155,6 +171,9 @@ TEST(Regression026, FrameBufferAllocationFailureIsErrorValue) {
         received = std::move(ep).recv();
     } catch (const std::bad_alloc&) {
         FAIL() << "bad_alloc escaped frame receive";
+    }
+    if (received.has_value()) {
+        EXPECT_EQ(received.value().msg.size(), payload_size);
     }
     ASSERT_FALSE(received.has_value());
     EXPECT_EQ(received.error(), parley::error::transport_error);
