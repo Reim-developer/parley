@@ -292,6 +292,13 @@ struct async_op_state
                 }
                 continue;
             }
+            if (send_step >= send_peers.size()) {
+                // No recipients remain (an empty set is
+                // legitimate: projection yields roles<>
+                // when no role needs notification).
+                finish(error::ok);
+                break;
+            }
             auto self = this->shared_from_this();
             try {
                 channel.send(send_peers[send_step], frame.data(),
