@@ -273,6 +273,9 @@ result<std::array<std::uint8_t, mp_hello_size>> mp_exchange_hello(
         const recv_outcome out =
             transport.recv_from(peer, in.data() + got, in.size() - got);
         if (out.status == recv_status::bytes) {
+            if (!valid_byte_count(out.bytes, in.size() - got)) {
+                return error_info{error::transport_error, 0, 0};
+            }
             got += out.bytes;
             continue;
         }
