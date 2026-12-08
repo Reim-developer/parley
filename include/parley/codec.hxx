@@ -38,6 +38,10 @@
 //
 // decode() must reject malformed input by returning
 // error::decode_failed; it must never read past `size`.
+// The built-in composite codecs also reject payloads
+// nested deeper than 128 composite levels (see the
+// decode depth budget below), so recursive message
+// types cannot overflow the stack on hostile input.
 //
 // Two optional members let the endpoint avoid allocating on
 // the send path:
@@ -102,6 +106,46 @@ inline std::uint64_t read_le(const std::uint8_t* data, std::size_t width) {
     }
     return bits;
 }
+
+// --- decode depth budget --------------------------------------------
+//
+// Composite decoders recurse once per payload nesting
+// level for recursive message types, so an unbounded
+// payload could overflow the stack instead of failing
+// cleanly. Built-in composite codecs therefore count
+// decode nesting depth and reject payloads nested
+// deeper than max_decode_depth composite levels with
+// error::decode_failed. The bound also caps the
+// nesting of any accepted value, so recursive
+// destruction of an accepted value stays shallow.
+
+inline constexpr std::size_t max_decode_depth = 128;
+
+inline std::size_t& decode_depth_counter() {
+    thread_local std::size_t depth = 0;
+    return depth;
+}
+
+struct decode_depth_guard {
+    bool entered = false;
+
+    decode_depth_guard() {
+        std::size_t& depth = decode_depth_counter();
+        if (depth < max_decode_depth) {
+            ++depth;
+            entered = true;
+        }
+    }
+
+    ~decode_depth_guard() {
+        if (entered) --decode_depth_counter();
+    }
+
+    decode_depth_guard(const decode_depth_guard&) = delete;
+    decode_depth_guard& operator=(const decode_depth_guard&) = delete;
+
+    bool ok() const { return entered; }
+};
 
 // --- codec capability detection -----------------------------------
 
@@ -549,6 +593,8 @@ struct codec<std::vector<T>> {
 
     static result<std::vector<T>> decode(const std::uint8_t* data,
                                          std::size_t size) {
+        detail::decode_depth_guard guard;
+        if (!guard.ok()) return error::decode_failed;
         if (size < 4) return error::decode_failed;
         const std::uint32_t count =
             static_cast<std::uint32_t>(detail::read_le(data, 4));
@@ -623,6 +669,8 @@ struct codec<std::optional<T>>
 
     static result<std::optional<T>> decode(const std::uint8_t* data,
                                            std::size_t size) {
+        detail::decode_depth_guard guard;
+        if (!guard.ok()) return error::decode_failed;
         if (size < 1) return error::decode_failed;
         if (data[0] > 1) return error::decode_failed;
         if constexpr (detail::codec_is_fixed_v<T>) {
@@ -664,6 +712,8 @@ struct codec<std::array<T, N>>
 
     static result<std::array<T, N>> decode(const std::uint8_t* data,
                                            std::size_t size) {
+        detail::decode_depth_guard guard;
+        if (!guard.ok()) return error::decode_failed;
         std::array<T, N> value{};
         std::size_t pos = 0;
         for (T& element : value) {
@@ -697,6 +747,8 @@ struct codec<std::pair<A, B>>
 
     static result<std::pair<A, B>> decode(const std::uint8_t* data,
                                           std::size_t size) {
+        detail::decode_depth_guard guard;
+        if (!guard.ok()) return error::decode_failed;
         std::pair<A, B> value{};
         std::size_t pos = 0;
         if (!detail::decode_field_into(data, size, pos, value.first)) {
@@ -733,6 +785,8 @@ struct codec<std::tuple<Ts...>>
 
     static result<std::tuple<Ts...>> decode(const std::uint8_t* data,
                                             std::size_t size) {
+        detail::decode_depth_guard guard;
+        if (!guard.ok()) return error::decode_failed;
         std::tuple<Ts...> value{};
         std::size_t pos = 0;
         static_cast<void>(data);
@@ -786,6 +840,8 @@ struct struct_codec
     }
 
     static result<T> decode(const std::uint8_t* data, std::size_t size) {
+        detail::decode_depth_guard guard;
+        if (!guard.ok()) return error::decode_failed;
         T value{};
         std::size_t pos = 0;
         // Referenced for the empty-field case.
