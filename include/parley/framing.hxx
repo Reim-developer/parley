@@ -47,6 +47,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <new>
+#include <stdexcept>
 #include <vector>
 
 #include <parley/result.hxx>
@@ -244,7 +246,13 @@ result<void> read_frame_into(Transport& t, std::size_t max_frame,
             progress = frame_progress{};
             return r.error_info();
         }
-        out.resize(progress.length);
+        try {
+            out.resize(progress.length);
+        } catch (const std::bad_alloc&) {
+            return error::transport_error;
+        } catch (const std::length_error&) {
+            return error::transport_error;
+        }
         progress.payload_got = 0;
         progress.have_header = true;
     }

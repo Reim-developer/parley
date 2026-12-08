@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <new>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -396,7 +398,15 @@ struct async_op_state
                             finish(r.error_info());
                             return false;
                         }
-                        payload.resize(length);
+                        try {
+                            payload.resize(length);
+                        } catch (const std::bad_alloc&) {
+                            finish(error::transport_error);
+                            return false;
+                        } catch (const std::length_error&) {
+                            finish(error::transport_error);
+                            return false;
+                        }
                         have_header = true;
                         if (length == 0) {
                             finish(error::ok);
@@ -774,7 +784,7 @@ auto decode_builder() {
                -> result<received<Msg, NextEP>> {
         if constexpr (has_codec_v<Msg>) {
             auto decoded =
-                codec<Msg>::decode(payload.data(), payload.size());
+                decode_value<Msg>(payload.data(), payload.size());
             if (!decoded) {
                 return decode_failed_info(decoded.error_info(),
                                           payload.size());

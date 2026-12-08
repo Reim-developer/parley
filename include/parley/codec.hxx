@@ -66,7 +66,9 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -239,13 +241,29 @@ inline bool read_field(const std::uint8_t* data, std::size_t size,
     return true;
 }
 
+// Decodes one value, mapping allocation failure to
+// decode_failed: a value that cannot be represented in
+// available memory is undecodable, and the failure must
+// not escape as an exception on a receive path. This
+// also covers user codecs whose decode allocates.
+template <class T>
+result<T> decode_value(const std::uint8_t* data, std::size_t size) {
+    try {
+        return codec<T>::decode(data, size);
+    } catch (const std::bad_alloc&) {
+        return error::decode_failed;
+    } catch (const std::length_error&) {
+        return error::decode_failed;
+    }
+}
+
 template <class T>
 bool decode_field_into(const std::uint8_t* data, std::size_t size,
                        std::size_t& pos, T& out) {
     const std::uint8_t* field = nullptr;
     std::size_t field_size = 0;
     if (!read_field(data, size, pos, field, field_size)) return false;
-    auto decoded = codec<T>::decode(field, field_size);
+    auto decoded = decode_value<T>(field, field_size);
     if (!decoded) return false;
     out = std::move(decoded).value();
     return true;
@@ -545,7 +563,14 @@ struct codec<std::string> {
     static result<std::string> decode(const std::uint8_t* data,
                                       std::size_t size) {
         if (size == 0) return std::string{};
-        return std::string(reinterpret_cast<const char*>(data), size);
+        try {
+            return std::string(reinterpret_cast<const char*>(data),
+                               size);
+        } catch (const std::bad_alloc&) {
+            return error::decode_failed;
+        } catch (const std::length_error&) {
+            return error::decode_failed;
+        }
     }
 };
 
@@ -566,7 +591,13 @@ struct codec<std::vector<std::uint8_t>> {
     static result<std::vector<std::uint8_t>> decode(
         const std::uint8_t* data, std::size_t size) {
         if (size == 0) return std::vector<std::uint8_t>{};
-        return std::vector<std::uint8_t>(data, data + size);
+        try {
+            return std::vector<std::uint8_t>(data, data + size);
+        } catch (const std::bad_alloc&) {
+            return error::decode_failed;
+        } catch (const std::length_error&) {
+            return error::decode_failed;
+        }
     }
 };
 
@@ -632,6 +663,8 @@ struct codec<std::vector<T>> {
             // as undecodable rather than propagating the
             // allocation failure to the caller.
             return error::decode_failed;
+        } catch (const std::length_error&) {
+            return error::decode_failed;
         }
         return value;
     }
@@ -684,9 +717,15 @@ struct codec<std::optional<T>>
             }
             return std::optional<T>{};
         }
-        auto inner = codec<T>::decode(data + 1, size - 1);
+        auto inner = detail::decode_value<T>(data + 1, size - 1);
         if (!inner) return inner.error_info();
-        return std::optional<T>{std::move(inner).value()};
+        try {
+            return std::optional<T>{std::move(inner).value()};
+        } catch (const std::bad_alloc&) {
+            return error::decode_failed;
+        } catch (const std::length_error&) {
+            return error::decode_failed;
+        }
     }
 };
 
@@ -714,15 +753,21 @@ struct codec<std::array<T, N>>
                                            std::size_t size) {
         detail::decode_depth_guard guard;
         if (!guard.ok()) return error::decode_failed;
-        std::array<T, N> value{};
-        std::size_t pos = 0;
-        for (T& element : value) {
-            if (!detail::decode_field_into(data, size, pos, element)) {
-                return error::decode_failed;
+        try {
+            std::array<T, N> value{};
+            std::size_t pos = 0;
+            for (T& element : value) {
+                if (!detail::decode_field_into(data, size, pos, element)) {
+                    return error::decode_failed;
+                }
             }
+            if (pos != size) return error::decode_failed;
+            return value;
+        } catch (const std::bad_alloc&) {
+            return error::decode_failed;
+        } catch (const std::length_error&) {
+            return error::decode_failed;
         }
-        if (pos != size) return error::decode_failed;
-        return value;
     }
 };
 
@@ -749,16 +794,22 @@ struct codec<std::pair<A, B>>
                                           std::size_t size) {
         detail::decode_depth_guard guard;
         if (!guard.ok()) return error::decode_failed;
-        std::pair<A, B> value{};
-        std::size_t pos = 0;
-        if (!detail::decode_field_into(data, size, pos, value.first)) {
+        try {
+            std::pair<A, B> value{};
+            std::size_t pos = 0;
+            if (!detail::decode_field_into(data, size, pos, value.first)) {
+                return error::decode_failed;
+            }
+            if (!detail::decode_field_into(data, size, pos, value.second)) {
+                return error::decode_failed;
+            }
+            if (pos != size) return error::decode_failed;
+            return value;
+        } catch (const std::bad_alloc&) {
+            return error::decode_failed;
+        } catch (const std::length_error&) {
             return error::decode_failed;
         }
-        if (!detail::decode_field_into(data, size, pos, value.second)) {
-            return error::decode_failed;
-        }
-        if (pos != size) return error::decode_failed;
-        return value;
     }
 };
 
@@ -787,18 +838,24 @@ struct codec<std::tuple<Ts...>>
                                             std::size_t size) {
         detail::decode_depth_guard guard;
         if (!guard.ok()) return error::decode_failed;
-        std::tuple<Ts...> value{};
-        std::size_t pos = 0;
-        static_cast<void>(data);
-        const bool ok = std::apply(
-            [&](Ts&... elements) {
-                return (detail::decode_field_into(data, size, pos,
-                                                  elements) &&
-                        ...);
-            },
-            value);
-        if (!ok || pos != size) return error::decode_failed;
-        return value;
+        try {
+            std::tuple<Ts...> value{};
+            std::size_t pos = 0;
+            static_cast<void>(data);
+            const bool ok = std::apply(
+                [&](Ts&... elements) {
+                    return (detail::decode_field_into(data, size, pos,
+                                                      elements) &&
+                            ...);
+                },
+                value);
+            if (!ok || pos != size) return error::decode_failed;
+            return value;
+        } catch (const std::bad_alloc&) {
+            return error::decode_failed;
+        } catch (const std::length_error&) {
+            return error::decode_failed;
+        }
     }
 };
 
@@ -842,15 +899,22 @@ struct struct_codec
     static result<T> decode(const std::uint8_t* data, std::size_t size) {
         detail::decode_depth_guard guard;
         if (!guard.ok()) return error::decode_failed;
-        T value{};
-        std::size_t pos = 0;
-        // Referenced for the empty-field case.
-        static_cast<void>(data);
-        const bool ok =
-            (detail::decode_field_into(data, size, pos, value.*Fields) &&
-             ...);
-        if (!ok || pos != size) return error::decode_failed;
-        return value;
+        try {
+            T value{};
+            std::size_t pos = 0;
+            // Referenced for the empty-field case.
+            static_cast<void>(data);
+            const bool ok =
+                (detail::decode_field_into(data, size, pos,
+                                           value.*Fields) &&
+                 ...);
+            if (!ok || pos != size) return error::decode_failed;
+            return value;
+        } catch (const std::bad_alloc&) {
+            return error::decode_failed;
+        } catch (const std::length_error&) {
+            return error::decode_failed;
+        }
     }
 };
 

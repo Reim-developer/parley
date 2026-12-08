@@ -379,8 +379,8 @@ PARLEY_DETAIL_NOINLINE result<Msg> core_recv(endpoint_state<Transport>& state) {
         !r) {
         return r.error_info();
     }
-    auto decoded = codec<Msg>::decode(state.frame_buf.data(),
-                                      state.frame_buf.size());
+    auto decoded = decode_value<Msg>(state.frame_buf.data(),
+                                     state.frame_buf.size());
     if (!decoded) {
         return decode_failed_info(decoded.error_info(),
                                   state.frame_buf.size());
