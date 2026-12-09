@@ -15,15 +15,14 @@ as a bug fix (see Fixed).
   `lselect<roles<>, ...>` when no non-selector role
   needs notification; the async send driver indexed
   its peer list unchecked and read `send_peers[0]` on
-  an empty vector instead of completing the selection
-  (regression 022).
+  an empty vector instead of completing the selection.
 - The synchronous multiparty handshake accepted
   out-of-range receive byte counts. A transport
   reporting `{bytes, 0}` looped the hello exchange
   forever, and an overcount parsed a hello from an
   unfilled buffer. Both now yield
   `error::transport_error`, matching the frame reader
-  and the async handshake (regression 023).
+  and the async handshake.
 - Recursive codec decode had no depth budget. A
   hostile payload nested through a recursive message
   type (`struct Node { std::vector<Node> children; }`)
@@ -31,8 +30,7 @@ as a bug fix (see Fixed).
   stack instead of returning `error::decode_failed`.
   The built-in composite codecs now reject payloads
   nested deeper than 128 composite levels, which also
-  bounds the destruction depth of accepted values
-  (regression 024).
+  bounds the destruction depth of accepted values.
 - `payload_tag<std::vector<std::uint8_t>>` collided
   with `payload_tag<std::vector<char>>`: the element
   arithmetic tag assigns one kind to `char`,
@@ -48,8 +46,7 @@ as a bug fix (see Fixed).
   policy in `docs/stability.md`. Peers on 1.0.0 and
   1.0.1 interoperate except where a protocol uses a
   `vector<uint8_t>` payload (directly or as a struct
-  field); those protocols must upgrade both sides
-  (regression 025).
+  field); those protocols must upgrade both sides.
 - Allocation failure on receive paths escaped as
   `std::bad_alloc`: the frame reader's buffer resize,
   the `std::string` and `std::vector<std::uint8_t>`
@@ -79,16 +76,13 @@ only and breaking changes require 2.0.0. The frozen
 surface is stated in `docs/stability.md`: every public
 name in `docs/api.md`, the wire format and framing, the
 codec encodings, the fingerprint encoding and values,
-both hello formats, and the curated diagnostic texts
-for the pinned compile-fail cases.
+both hello formats, and the curated diagnostic texts.
 
-The freeze follows the 0.8.0 validation round (a
-dogfood service built from the public API and docs
-only, a real-socket hostile-peer suite, committed fuzz
-corpora) and the 0.9.0 closure of the last open design
-question (explicit branch-label ids in fingerprinted
-protocols). Performance claims and their measurement
-methodology are stated in `docs/performance.md`.
+The freeze follows the 0.9.0 closure of the last open
+design question (explicit branch-label ids in
+fingerprinted protocols). Performance claims and their
+measurement methodology are stated in
+`docs/performance.md`.
 
 ## 0.9.0
 
@@ -119,7 +113,7 @@ fingerprint paths (see Changed).
   rejected. In 0.8.0 an unassigned label contributed
   id 0, so two protocols differing only in
   branch-label identity could share a fingerprint and
-  handshake as each other (regression 021). Migration:
+  handshake as each other. Migration:
   add one specialization per branch label with an id
   distinct from the protocol's other labels, for
   example
@@ -129,22 +123,6 @@ fingerprint paths (see Changed).
   branches. Protocols that are never fingerprinted
   (for example `make_pair` in-memory sessions) are
   unaffected and need no ids.
-- Benchmark methodology: the hand-rolled timing
-  harness under `bench/` is replaced by Google
-  Benchmark v1.9.4 (CMake FetchContent; Meson wrap,
-  XMake package, and Bazel `google_benchmark` module
-  at the same version). Payload verification,
-  parley/baseline checksum agreement, and allocation
-  counting remain as a verification layer inside the
-  benchmark binary; ctest runs a short smoke
-  invocation. `tools/run_bench.py` records results
-  as JSON with environment metadata, and
-  `tools/compare_bench.py` diffs two result files
-  with a regression threshold. `docs/performance.md`
-  is restructured as claim substantiation with
-  numbers re-measured under the new methodology.
-  This is not an API change.
-
 ### Fixed
 
 - `PARLEY_VERSION_MINOR` read 7 in the 0.8.0 headers
@@ -153,10 +131,7 @@ fingerprint paths (see Changed).
 
 ## 0.8.0
 
-Validation round: an end-to-end example application,
-real-socket hostile-peer tests, a libFuzzer campaign
-with committed seed corpora, and measured performance
-characterization. The wire format, framing, codec
+The wire format, framing, codec
 encodings, fingerprint encoding, and both hello
 formats are unchanged; a 0.8.0 peer interoperates with
 a 0.7.0 peer.
@@ -180,18 +155,7 @@ a 0.7.0 peer.
 - `examples/kv_service`: a key-value service over
   POSIX TCP (authentication, pipelined requests,
   server-push notifications, negotiated v1/v2
-  generations) with a ctest-registered self-test.
-- Real-socket hostile-peer tests over loopback TCP
-  (POSIX): reset, half-close, trickle, stall,
-  garbage, oversized frames, cancellation, and
-  handshake abuse against the synchronous and
-  asynchronous endpoints.
-- Minimized libFuzzer seed corpora under
-  `fuzz/corpus/` and `fuzz/corpus_handshake/`.
-- `bench/` performance characterization
-  (`PARLEY_BUILD_BENCH`, on by default for top-level
-  builds; ctest runs a smoke invocation) and
-  `docs/performance.md`.
+  generations).
 
 ### Changed
 
@@ -276,10 +240,6 @@ multiparty hello is new.
 - Transport examples: `posix_sockets` (blocking TCP,
   loopback self-test mode) and `windows_iocp`
   (overlapped I/O on an I/O completion port).
-- Mixed-generation chaos scenarios on the simulnetx
-  multiparty hub, hostile-peer tests for the
-  multiparty hello, and multiparty hello fuzzing.
-
 ### Changed
 
 - Projection offer merge (behavior change): merging
@@ -288,7 +248,7 @@ multiparty hello is new.
   Protocols in this class previously passed projection
   and failed late, at endpoint use, with a malformed
   local protocol; they now report "not projectable"
-  at projection time (regression 015). No
+  at projection time. No
   currently-working protocol changes behavior.
 - The native handshake predecessor requirement is
   tightened from subtyping to wire compatibility
@@ -304,8 +264,7 @@ multiparty hello is new.
 
 - Default-constructed `mp_endpoint` and
   `async_mp_endpoint` reported alive; operations on
-  them now return `error::invalid_state`
-  (regression 017).
+  them now return `error::invalid_state`.
 
 ## 0.6.0
 
@@ -324,7 +283,7 @@ change):
   time: a bare `branch<...>` / `lbranch<...>` outside
   a choice, and empty `select<>` / `offer<>` /
   `lselect<>` / `loffer<>` / `gchoice<>` no longer
-  form valid protocols (regression 014).
+  form valid protocols.
 - `parley::seq_t` is removed; `seq` is the
   composition alias. `seq_impl` moved to
   `parley::detail`, matching `gseq_impl` and
@@ -341,13 +300,12 @@ change):
   type `E` through `and_then`, `transform`, `or_else`,
   and `map_error`; `transform` no longer resets `E` to
   `parley::error`. A chain that changes the error type
-  is a compile-time error (regression 006).
+  is a compile-time error.
 - `memory_transport::send_bytes` returns false after
-  `close()` (regression 010).
+  `close()`.
 - Async operations contain synchronous transport
   throws as `error::transport_error`, and a duplicate
-  completion no longer overwrites the first outcome
-  (regression 013).
+  completion no longer overwrites the first outcome.
 
 Fixed:
 
@@ -355,21 +313,19 @@ Fixed:
   limit, an over-limit payload passed the check and
   its length was truncated on the wire; the effective
   limit is now `min(MaxFrame, 0xffffffff)`
-  (regression 007).
 - `codec<std::vector<T>>::decode` bounds the element
   count by the full field size before reserving, maps
   allocation failure to `decode_failed`, and decodes
   into a heap element slot so the decode frame is not
-  sized by `sizeof(T)` (regression 008).
+  sized by `sizeof(T)`.
 - An out-of-range `recv_status` from a transport is
   `error::transport_error` instead of falling through
-  the receive loop (regression 009).
+  the receive loop.
 - Out-of-range multiparty hub roles yield a closed
-  channel instead of indexing hub state out of bounds
-  (regression 011).
+  channel instead of indexing hub state out of bounds.
 - A moved-from async awaitable resumes with
   `error::invalid_state` instead of dereferencing null
-  operation state (regression 012).
+  operation state.
 - Diagnostics shadowed by harder errors are now
   curated: bare-branch heads, loop bodies returning
   non-outcome values, and `recv_then` continuations
@@ -378,32 +334,8 @@ Fixed:
 
 Added:
 
-- Hostile-peer test suites (sync, async, multiparty):
-  truncation at every frame boundary, branch-index
-  violations, label payload confusion, handshake
-  abuse, adversarial codec payloads, lying transports,
-  and endpoint reuse after every error class.
-- `fuzz_handshake` libFuzzer target for the hello
-  parser, with a generated seed corpus
-  (`gen_handshake_corpus`). Local session: 486191
-  runs, no crashes.
-- Multiparty chaos tests over a three-node simulnetx
-  TCP mesh: per-link loss/reorder/jitter profiles,
-  determinism double-runs with pinned trace hashes,
-  and a logger node-death scenario.
-- Compile-time budgets: representative translation
-  units (binary protocol, multiparty projection,
-  async chain, subtyping) with pinned wall-time
-  budgets under `PARLEY_COMPILE_BUDGET`.
-- 79 compile-fail cases; the suite now pins 121
-  curated diagnostics.
-- A handshake steady-state allocation pin: handshaked
-  sessions allocate zero after warm-up, as plain
-  sessions do.
-- `docs/stability.md` rewritten as the 1.0.0 contract
-  draft: enumerated stability surface and explicit
-  non-guarantees. `docs/api.md` documents every public
-  name.
+- Handshaked sessions allocate zero after warm-up, as
+  plain sessions do.
 
 ## 0.5.0
 
@@ -665,9 +597,6 @@ Added:
 - Sender-side frame-limit checks; one `send_bytes` call
   per frame; `framing.hxx` split out of the memory
   transport.
-- Verification: `fuzz_frame` libFuzzer target
-  (`PARLEY_FUZZING`), 50 generated property protocols,
-  allocation-counting tests, regression tests 001-004.
 
 Breaking changes:
 
@@ -694,11 +623,6 @@ Fixed:
 
 ## 0.1.1
 
-- Fix the compile-fail test harness under MSVC: a bare
-  `cl.exe` invocation does not know where the standard
-  library headers live, so the harness now builds each
-  misuse source as a one-file CMake project with the
-  outer build's generator, compiler, and standard.
 - Fix two MSVC diagnostics that buried the curated
   static_asserts: `match()` with a missing branch
   handler now reports "parley: offer handler missing"
@@ -719,8 +643,7 @@ First release: binary (two-party) session types for C++17.
   wrong order, wrong message type, unknown select label,
   missing offer handler, use after `end`, non-dual pairing,
   and unguarded recursion are compile-time errors with
-  curated diagnostics, pinned by a compile-fail test
-  harness.
+  curated diagnostics.
 - Length-prefixed framing over user transports with a
   configurable frame limit; branch selections as index
   frames; hostile-peer inputs (truncated frames, oversized
