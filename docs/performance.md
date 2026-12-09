@@ -173,8 +173,7 @@ machine.
   ratios are the portable figures.
 - Payloads are fixed patterns of the stated sizes;
   codec cost for other message shapes differs.
-- The 0.8.0 figures in earlier revisions of this
-  document were measured with a hand-rolled harness
-  and are not directly comparable; this revision
-  re-measures every figure under the Google
-  Benchmark methodology above.
+- Figures from earlier revisions of this document were
+  measured under a different methodology and are not
+  directly comparable; every figure here was measured
+  under the Google Benchmark methodology above.
